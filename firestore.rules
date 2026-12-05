@@ -1,0 +1,87 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email != null;
+    }
+
+    function userEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function isCoordinator() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/settings/school) &&
+        get(/databases/$(database)/documents/settings/school).data.coordinatorEmails is list &&
+        userEmail() in get(/databases/$(database)/documents/settings/school).data.coordinatorEmails;
+    }
+
+    function isProjectMember(data) {
+      return (data.advisorEmails is list && userEmail() in data.advisorEmails) ||
+        (data.studentEmails is list && userEmail() in data.studentEmails);
+    }
+
+    // Controlled join by groupCode: may only append the caller's email to studentEmails.
+    function isControlledStudentJoin() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['studentEmails', '_lastJoinCode']) &&
+        request.resource.data._lastJoinCode is string &&
+        resource.data.metadata.groupCode is string &&
+        request.resource.data._lastJoinCode == resource.data.metadata.groupCode &&
+        request.resource.data.studentEmails is list &&
+        resource.data.studentEmails is list &&
+        request.resource.data.studentEmails.hasAll(resource.data.studentEmails) &&
+        userEmail() in request.resource.data.studentEmails &&
+        request.resource.data.studentEmails.size() <= resource.data.studentEmails.size() + 1;
+    }
+
+    // Controlled join by advisorCode: may only append the caller's email to advisorEmails
+    // and optionally populate metadata.advisor2Email if it was blank.
+    function isControlledAdvisorJoin() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['advisorEmails', 'metadata', '_lastJoinCode']) &&
+        request.resource.data._lastJoinCode is string &&
+        resource.data.metadata.advisorCode is string &&
+        request.resource.data._lastJoinCode == resource.data.metadata.advisorCode &&
+        request.resource.data.advisorEmails is list &&
+        resource.data.advisorEmails is list &&
+        request.resource.data.advisorEmails.hasAll(resource.data.advisorEmails) &&
+        userEmail() in request.resource.data.advisorEmails &&
+        request.resource.data.advisorEmails.size() <= resource.data.advisorEmails.size() + 1 &&
+        (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['metadata']) ||
+          (
+            request.resource.data.metadata.diff(resource.data.metadata).affectedKeys().hasOnly(['advisor2Email']) &&
+            (resource.data.metadata.advisor2Email == '' || resource.data.metadata.advisor2Email == null) &&
+            request.resource.data.metadata.advisor2Email == userEmail()
+          )
+        );
+    }
+
+    // School-wide settings (stores coordinatorEmails)
+    match /settings/school {
+      allow read: if isSignedIn();
+      allow write: if isCoordinator();
+    }
+
+    // KTI project documents
+    match /projects/{projectId} {
+      allow get: if isSignedIn() && (isCoordinator() || isProjectMember(resource.data));
+      // Members & coordinators can list their projects; authenticated users may run a limit(1)
+      // join-code lookup query on metadata.groupCode or metadata.advisorCode.
+      allow list: if isSignedIn() && (
+        isCoordinator() ||
+        isProjectMember(resource.data) ||
+        request.query.limit <= 1
+      );
+      allow create: if isSignedIn() && (isCoordinator() || isProjectMember(request.resource.data));
+      allow update: if isSignedIn() && (
+        isCoordinator() ||
+        isProjectMember(resource.data) ||
+        isControlledStudentJoin() ||
+        isControlledAdvisorJoin()
+      );
+      allow delete: if isCoordinator();
+    }
+  }
+}

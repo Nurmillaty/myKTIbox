@@ -1,0 +1,109 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-ivory: #f7f3eb;
+  --card-paper: #fdfbf7;
+  --border-warm: #e4dacb;
+  --coffee-primary: #6f4e37;
+  --cite-bg: #fdecc8;
+  --cite-bg-active: #fbd38d;
+  --cite-border: #b45309;
+  --stabilo: #fde047;
+}
+
+* { -webkit-tap-highlight-color: transparent; }
+
+html, body {
+  background: var(--bg-ivory);
+  color: #1c1917;
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+  margin: 0;
+  overscroll-behavior-y: none;
+}
+
+::-webkit-scrollbar { width: 7px; height: 7px; }
+::-webkit-scrollbar-track { background: #efe8dc; }
+::-webkit-scrollbar-thumb { background: #cbbba6; border-radius: 9999px; }
+
+/* ---------- Editor surface ---------- */
+.kti-editor {
+  position: relative;
+  min-height: 320px;
+  outline: none;
+  padding-bottom: 40vh; /* room to type near the bottom on mobile */
+}
+.kti-editor:empty::before,
+.kti-editor.is-empty::before {
+  content: attr(data-placeholder);
+  position: absolute;
+  left: 0;
+  top: 0;
+  color: #9c8b7a;
+  font-style: italic;
+  pointer-events: none;
+}
+.kti-editor .block-selected { outline: 2px solid #6f4e37; outline-offset: 2px; }
+.kti-editor[contenteditable='false'] { cursor: text; }
+
+/* Inline citation (editor only — print renders plain text) */
+.kti-editor cite[data-ref-id] {
+  font-style: normal;
+  background: var(--cite-bg);
+  border-bottom: 2px dotted var(--cite-border);
+  border-radius: 4px;
+  padding: 1px 3px;
+  color: #451a03;
+  cursor: pointer;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+.kti-editor cite[data-ref-id]:hover,
+.kti-editor cite[data-ref-id].active-cite {
+  background: var(--cite-bg-active);
+  box-shadow: 0 0 0 2px rgba(180, 83, 9, 0.3);
+}
+.kti-editor cite[data-ref-id].cite-missing { background: #fee2e2; border-bottom-color: #b91c1c; }
+
+/* Stabilo review marks */
+.kti-editor mark[data-rev-id] {
+  background: var(--stabilo);
+  color: inherit;
+  border-radius: 2px;
+  cursor: pointer;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.kti-editor mark[data-rev-id].rev-resolved {
+  background: transparent;
+  border-bottom: 2px dotted #059669;
+}
+.kti-editor mark[data-rev-id].rev-flash { animation: revflash 1.4s ease 2; }
+@keyframes revflash {
+  50% { background: #f59e0b; box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.4); }
+}
+
+/* Non-editable islands */
+.kti-editor .katex-inline,
+.kti-editor .katex-block { cursor: pointer; border-radius: 4px; }
+.kti-editor .katex-inline:hover,
+.kti-editor .katex-block:hover { background: #eef2ff; outline: 1px dashed #6366f1; }
+.kti-editor figure { border: 1px dashed transparent; border-radius: 6px; padding: 4px; }
+.kti-editor figure:hover { border-color: #cbbba6; }
+.kti-editor figcaption { outline: none; }
+.kti-editor table td:focus-within, .kti-editor table th:focus-within { background: #fffbeb; }
+.kti-editor blockquote[dir='rtl'] { background: #f8f5ef; border-right: 3px solid #cbbba6; padding: 2px 8px; }
+.kti-editor .transcript-line[data-speaker='P']::before { color: #6f4e37; }
+.kti-editor .transcript-line[data-speaker='N']::before { color: #1d4ed8; }
+
+/* Preview scaler */
+.page-scaler { transform-origin: top left; }
+.page-shadow { box-shadow: 0 1px 2px rgba(28, 25, 23, 0.08), 0 8px 24px -8px rgba(28, 25, 23, 0.25); }
+
+.toc-preview-row:hover { background: #fdf6e7; }
+
+@media print {
+  .no-print { display: none !important; }
+}

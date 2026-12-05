@@ -1,0 +1,726 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { ProjectProvider, useProject, type AccountPreset } from './state/ProjectContext';
+import { ToastProvider, Button, Field, inputCls, useToast, Modal } from './components/ui';
+import AuthGate from './components/AuthGate';
+import GroupSwitcherDrawer from './components/GroupSwitcherDrawer';
+import SectionTree from './components/SectionTree';
+import SectionEditor from './components/SectionEditor';
+import AbstractEditor from './components/AbstractEditor';
+import AutoSectionView from './components/AutoSectionView';
+import MetadataDrawer from './components/MetadataDrawer';
+import LibraryDrawer from './components/LibraryDrawer';
+import RevisionDrawer from './components/RevisionDrawer';
+import PreviewPane, { A4Page } from './components/PreviewPane';
+import { compileTwoPass, type CompileResult, type CompiledPage } from './compiler/paginate';
+import { getStorageAdapter } from './services/storage';
+import { pruneAttachments } from './state/projectOps';
+import { exportProjectToDocx } from './utils/exportDocx';
+import { downloadText } from './utils/html';
+import { isAutoSection, sectionKind, visibleSections } from './utils/tree';
+
+type View = 'write' | 'preview';
+
+const ACCOUNT_OPTIONS: { value: Exclude<AccountPreset, 'CUSTOM'>; label: string }[] = [
+  { value: 'KOORDINATOR', label: 'Koordinator KTI' },
+  { value: 'PEMBIMBING_1', label: 'Pembimbing 1' },
+  { value: 'PEMBIMBING_2', label: 'Pembimbing 2' },
+  { value: 'SISWA', label: 'Siswa' },
+  { value: 'UNREGISTERED', label: 'Belum Terdaftar / Gabung Kode' },
+];
+
+function badgeTone(badge: string): string {
+  if (badge === 'Koordinator KTI') return 'bg-coffee text-paper border-coffee';
+  if (badge === 'Pembimbing 1') return 'bg-yellow-300 text-yellow-950 border-yellow-400';
+  if (badge === 'Pembimbing 2') return 'bg-indigo-100 text-indigo-900 border-indigo-300';
+  if (badge === 'Siswa') return 'bg-emerald-100 text-emerald-900 border-emerald-300';
+  return 'bg-stone-200 text-stone-700 border-stone-300';
+}
+
+function Studio() {
+  const {
+    isCloudMode,
+    authUser,
+    signOut,
+    project,
+    projects,
+    isCoordinator,
+    saveState,
+    saveError,
+    role,
+    resolvedRole,
+    activeEmail,
+    accountPreset,
+    setAccountPreset,
+    joinWithCode,
+    createNewProject,
+    replaceProject,
+    epoch,
+  } = useProject();
+  const toast = useToast();
+  const [selectedId, setSelectedId] = useState('bab-1-1');
+  const [view, setView] = useState<View>('write');
+  const [treeOpen, setTreeOpen] = useState(false);
+  const [groupsOpen, setGroupsOpen] = useState(false);
+  const [metaOpen, setMetaOpen] = useState(false);
+  const [libOpen, setLibOpen] = useState(false);
+  const [revOpen, setRevOpen] = useState(false);
+  const [revFocus, setRevFocus] = useState<string | null>(null);
+  const [editorFocusRev, setEditorFocusRev] = useState<{ id: string; nonce: number } | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [newOpen, setNewOpen] = useState(false);
+
+  // Join-by-code modal state
+  const [joinOpen, setJoinOpen] = useState(false);
+  const [joinEmail, setJoinEmail] = useState('anggota.baru@aliflaammiim.sch.id');
+  const [joinCode, setJoinCode] = useState('');
+  const [joinErr, setJoinErr] = useState<string | null>(null);
+  const [joining, setJoining] = useState(false);
+  const [creatingProject, setCreatingProject] = useState(false);
+
+  const [result, setResult] = useState<CompileResult | null>(null);
+  const [compiling, setCompiling] = useState(false);
+  const [exportingDocx, setExportingDocx] = useState(false);
+  const [compileError, setCompileError] = useState<string | null>(null);
+  const [printPages, setPrintPages] = useState<CompiledPage[] | null>(null);
+  const measureRef = useRef<HTMLDivElement>(null);
+  const projectRef = useRef(project);
+  projectRef.current = project;
+  const compileSeq = useRef(0);
+  const importRef = useRef<HTMLInputElement>(null);
+
+  const visible = visibleSections(project);
+  const section = visible.find((s) => s.id === selectedId) || visible.find((s) => s.id === 'bab-1') || visible[0];
+  const openRevs = project.revisions.filter((r) => !r.resolved).length;
+  const showGroupSwitcher = projects.length > 1 || isCoordinator;
+
+  /* ---------- Two-pass compile & exports ---------- */
+
+  const flushEditor = async () => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    await new Promise((r) => window.setTimeout(r, 60));
+  };
+
+  const compile = useCallback(async (): Promise<CompileResult | null> => {
+    const host = measureRef.current;
+    if (!host) return null;
+    const seq = ++compileSeq.current;
+    setCompiling(true);
+    setCompileError(null);
+    try {
+      const res = await compileTwoPass(projectRef.current, host);
+      if (seq === compileSeq.current) setResult(res);
+      return res;
+    } catch (e) {
+      console.error(e);
+      setCompileError(`Penyusunan gagal: ${(e as Error).message}`);
+      return null;
+    } finally {
+      if (seq === compileSeq.current) setCompiling(false);
+    }
+  }, []);
+
+  // Live preview: recompile (debounced) whenever the project changes while the preview is open.
+  useEffect(() => {
+    if (view !== 'preview') return;
+    const t = window.setTimeout(() => compile(), result ? 700 : 50);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project, view, compile]);
+
+  // Reset compiled preview when switching projects
+  useEffect(() => {
+    setResult(null);
+  }, [project.id]);
+
+  const print = async () => {
+    await flushEditor();
+    const res = await compile();
+    if (!res) return;
+    setPrintPages(res.pages);
+  };
+
+  const exportDocx = async () => {
+    if (exportingDocx) return;
+    setExportingDocx(true);
+    try {
+      await flushEditor();
+      const compiled = await compile();
+      const filename = await exportProjectToDocx(projectRef.current, compiled ?? undefined);
+      toast(`Berkas ${filename} berhasil diunduh`);
+    } catch (e) {
+      console.error(e);
+      toast(`Ekspor .docx gagal: ${(e as Error).message}`);
+    } finally {
+      setExportingDocx(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!printPages) return;
+    const root = document.getElementById('print-root')!;
+    const imgs = Array.from(root.querySelectorAll('img'));
+    Promise.all(imgs.map((i) => (i.complete ? null : new Promise((r) => i.addEventListener('load', r, { once: true }))))).then(() => {
+      const done = () => setPrintPages(null);
+      window.addEventListener('afterprint', done, { once: true });
+      window.print();
+      window.setTimeout(() => window.removeEventListener('afterprint', done), 60000);
+    });
+  }, [printPages]);
+
+  /* ---------- Account Simulator (Demo fallback only) & Join-by-code ---------- */
+
+  const handlePresetChange = (next: string) => {
+    const preset = next as AccountPreset;
+    setAccountPreset(preset);
+    if (preset === 'UNREGISTERED') {
+      setJoinErr(null);
+      setJoinOpen(true);
+    }
+  };
+
+  const submitJoinCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setJoinErr(null);
+    setJoining(true);
+    try {
+      const targetEmail = isCloudMode && authUser?.email ? authUser.email : joinEmail;
+      const res = await joinWithCode(targetEmail, joinCode);
+      if (!res.ok) {
+        setJoinErr(res.error || 'Gagal bergabung.');
+        return;
+      }
+      setJoinOpen(false);
+      setJoinCode('');
+      setSelectedId('bab-1-1');
+      toast(res.message || 'Berhasil bergabung ke proyek');
+    } finally {
+      setJoining(false);
+    }
+  };
+
+  /* ---------- Navigation ---------- */
+
+  const select = (id: string) => {
+    setSelectedId(id);
+    setView('write');
+    setTreeOpen(false);
+    window.scrollTo({ top: 0 });
+  };
+
+  const goToRevision = (sectionId: string, revId: string) => {
+    setRevOpen(false);
+    select(sectionId);
+    setEditorFocusRev({ id: revId, nonce: Date.now() });
+  };
+
+  const openRevisions = (revId?: string) => {
+    setRevFocus(revId || null);
+    setRevOpen(true);
+  };
+
+  /* ---------- Import / export JSON ---------- */
+
+  const exportJson = async () => {
+    await flushEditor();
+    const json = await getStorageAdapter().exportProjectJson(pruneAttachments(projectRef.current));
+    const slug = (project.metadata.title || 'kti').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40);
+    downloadText(`myktibox-${slug}.json`, json);
+    toast('Proyek diekspor ke JSON');
+  };
+
+  const importJson = async (file?: File) => {
+    if (!file) return;
+    try {
+      const p = await getStorageAdapter().importProjectJson(await file.text());
+      replaceProject(p);
+      setResult(null);
+      setSelectedId('bab-1-1');
+      toast('Proyek berhasil diimpor');
+    } catch (e) {
+      toast(`Impor gagal: ${(e as Error).message}`);
+    } finally {
+      if (importRef.current) importRef.current.value = '';
+    }
+  };
+
+  const newProject = async (samples: boolean) => {
+    setCreatingProject(true);
+    try {
+      await createNewProject(samples);
+      setResult(null);
+      setSelectedId('bab-1-1');
+      setNewOpen(false);
+      toast(samples ? 'Proyek contoh dimuat' : 'Proyek baru dibuat');
+    } catch (e) {
+      toast(`Gagal membuat proyek: ${(e as Error).message}`);
+    } finally {
+      setCreatingProject(false);
+    }
+  };
+
+  /* ---------- Render ---------- */
+
+  const saveLabel = {
+    idle: isCloudMode ? 'Tersimpan di cloud' : '',
+    saving: 'Menyimpan...',
+    saved: isCloudMode ? 'Tersimpan di cloud' : 'Tersimpan',
+    error: 'Gagal simpan',
+  }[saveState];
+
+  const editorArea = () => {
+    if (!section) return null;
+    const kind = sectionKind(section);
+    if (kind === 'abstrak') return <AbstractEditor key={`${section.id}-${epoch}-${role}-${activeEmail}`} section={section} />;
+    if (isAutoSection(section))
+      return (
+        <AutoSectionView
+          section={section}
+          pageMap={result?.toc ?? null}
+          onEditMetadata={() => setMetaOpen(true)}
+          onOpenLibrary={() => setLibOpen(true)}
+          onOpenPreview={() => setView('preview')}
+        />
+      );
+    return <SectionEditor section={section} focusRev={editorFocusRev} onOpenLibrary={() => setLibOpen(true)} onOpenRevisions={openRevisions} />;
+  };
+
+  const accountSelectValue = accountPreset === 'CUSTOM' ? 'CUSTOM' : accountPreset;
+
+  return (
+    <div className="min-h-screen flex flex-col">
+      <header className="no-print sticky top-0 z-30 bg-ivory/95 backdrop-blur border-b border-warm h-[60px]">
+        <div className="h-full px-3 sm:px-4 flex items-center gap-2">
+          <button type="button" className="lg:hidden w-9 h-9 rounded-xl border border-warm bg-paper text-lg" onClick={() => setTreeOpen(true)} aria-label="Struktur dokumen">
+            ☰
+          </button>
+          <div className="w-9 h-9 rounded-xl bg-paper border border-warm flex items-center justify-center p-1 shrink-0">
+            <img src="/logo-madrasah.png" alt="Logo Madrasah" className="w-full h-full object-contain" />
+          </div>
+          <div className="min-w-0 hidden sm:block">
+            <div className="flex items-center gap-2">
+              <h1 className="text-sm font-bold truncate">myKTIbox Studio</h1>
+              <span className="hidden xl:inline-flex px-2 py-0.5 rounded-full text-[10px] font-semibold bg-coffee-light text-ink-muted">
+                {project.metadata.docKind === 'PROPOSAL' ? 'PROPOSAL' : 'LAPORAN HASIL'}
+              </span>
+              {!isCloudMode && (
+                <span className="hidden xl:inline-flex px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-900">
+                  Demo Lokal
+                </span>
+              )}
+            </div>
+            <p className="text-[11px] text-ink-muted truncate max-w-[20vw]" title={project.metadata.title}>
+              {project.metadata.title || 'Tanpa judul'}
+              {saveLabel && (
+                <>
+                  {' · '}
+                  <span
+                    className={
+                      saveState === 'error'
+                        ? 'text-red-700 font-semibold'
+                        : saveState === 'saving'
+                          ? 'text-coffee font-medium'
+                          : 'text-emerald-700'
+                    }
+                  >
+                    {saveLabel}
+                  </span>
+                </>
+              )}
+            </p>
+          </div>
+
+          <div className="ml-auto flex items-center gap-1.5">
+            {showGroupSwitcher && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setGroupsOpen(true)}
+                className="hidden sm:inline-flex"
+                title="Buka Daftar Kelompok KTI"
+              >
+                Kelompok ({projects.length})
+              </Button>
+            )}
+
+            {/* Cloud Google User Chip OR Local Demo Account Simulator fallback */}
+            {isCloudMode && authUser ? (
+              <div
+                className="hidden md:flex items-center gap-2 pl-1.5 pr-2 py-1 rounded-xl bg-paper border border-warm"
+                title={`${authUser.displayName} (${authUser.email}) · ${resolvedRole.badge}`}
+              >
+                {authUser.photoURL ? (
+                  <img
+                    src={authUser.photoURL}
+                    alt={authUser.displayName}
+                    className="w-6 h-6 rounded-full object-cover border border-warm shrink-0"
+                    referrerPolicy="no-referrer"
+                  />
+                ) : (
+                  <div className="w-6 h-6 rounded-full bg-coffee text-paper text-[11px] font-bold flex items-center justify-center shrink-0">
+                    {(authUser.displayName || authUser.email)[0]?.toUpperCase() || 'U'}
+                  </div>
+                )}
+                <span className="text-[11px] font-semibold text-ink max-w-[110px] truncate">
+                  {authUser.displayName}
+                </span>
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${badgeTone(resolvedRole.badge)}`}>
+                  {resolvedRole.badge}
+                </span>
+                <button
+                  type="button"
+                  onClick={signOut}
+                  className="text-[11px] font-semibold text-ink-muted hover:text-red-700 transition pl-1 border-l border-warm"
+                >
+                  Keluar
+                </button>
+              </div>
+            ) : (
+              <div className="hidden md:flex items-center gap-1.5 px-2 py-1 rounded-xl bg-paper border border-warm" title={`Akun aktif: ${activeEmail} (${resolvedRole.badge})`}>
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${badgeTone(resolvedRole.badge)}`}>
+                  {resolvedRole.badge}
+                </span>
+                <select
+                  aria-label="Simulasi Akun"
+                  value={accountSelectValue}
+                  onChange={(e) => handlePresetChange(e.target.value)}
+                  className="bg-transparent text-[11px] font-semibold text-ink focus:outline-none cursor-pointer pr-1 max-w-[140px]"
+                >
+                  {ACCOUNT_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      Simulasi: {opt.label}
+                    </option>
+                  ))}
+                  {accountPreset === 'CUSTOM' && (
+                    <option value="CUSTOM">Akun: {activeEmail}</option>
+                  )}
+                </select>
+              </div>
+            )}
+
+            <Button size="sm" onClick={() => setMetaOpen(true)} className="hidden xl:inline-flex">
+              Identitas
+            </Button>
+            <Button size="sm" onClick={() => setLibOpen(true)} className="hidden sm:inline-flex">
+              Pustaka ({project.references.length})
+            </Button>
+            <Button size="sm" onClick={() => openRevisions()} className={openRevs ? '!border-yellow-400 !bg-yellow-100' : ''}>
+              Revisi{openRevs ? ` (${openRevs})` : ''}
+            </Button>
+            <div className="grid grid-cols-2 p-0.5 rounded-xl bg-paper border border-warm text-[11px] font-semibold">
+              {(['write', 'preview'] as const).map((v) => (
+                <button key={v} type="button" onClick={() => setView(v)} className={`px-2.5 py-1.5 rounded-lg ${view === v ? 'bg-ink text-paper' : 'text-ink-muted'}`}>
+                  {v === 'write' ? 'Tulis' : 'A4'}
+                </button>
+              ))}
+            </div>
+
+            {/* Paired export bar: PDF + native .docx */}
+            <div className="hidden sm:inline-flex items-center rounded-xl border border-coffee/30 bg-paper overflow-hidden shadow-sm">
+              <button
+                type="button"
+                onClick={print}
+                disabled={compiling}
+                className="px-2.5 py-1.5 text-xs font-semibold text-ink hover:bg-coffee-light transition disabled:opacity-50 border-r border-warm"
+                title="Cetak atau simpan sebagai PDF (A4)"
+              >
+                🖨 PDF
+              </button>
+              <button
+                type="button"
+                onClick={exportDocx}
+                disabled={compiling || exportingDocx}
+                className="px-2.5 py-1.5 text-xs font-semibold bg-coffee text-paper hover:bg-coffee/90 transition disabled:opacity-50"
+                title="Unduh dokumen Microsoft Word (.docx) sesuai margin A4 4-4-3-3 cm"
+              >
+                {exportingDocx ? '⏳ .docx…' : '📄 .docx'}
+              </button>
+            </div>
+
+            <div className="relative">
+              <button type="button" className="w-9 h-9 rounded-xl border border-warm bg-paper font-bold" onClick={() => setMenuOpen((v) => !v)} aria-label="Menu">
+                ⋯
+              </button>
+              {menuOpen && (
+                <div className="absolute right-0 top-11 w-64 bg-paper border border-warm rounded-xl shadow-xl p-1.5 text-sm z-40" onMouseLeave={() => setMenuOpen(false)}>
+                  {[
+                    ['Daftar Kelompok KTI', () => setGroupsOpen(true)],
+                    ['Identitas Penelitian', () => setMetaOpen(true)],
+                    ['Kelola Pustaka', () => setLibOpen(true)],
+                    ['Gabung dengan Kode…', () => { setJoinErr(null); setJoinOpen(true); }],
+                    ['Cetak / Simpan PDF', print],
+                    ['Simpan .docx (Word)', exportDocx],
+                    ['Ekspor proyek (.json)', exportJson],
+                    ['Impor proyek (.json)', () => importRef.current?.click()],
+                    ['Proyek baru…', () => setNewOpen(true)],
+                    ...(isCloudMode && authUser ? [['Keluar akun Google', () => { void signOut(); }] as [string, () => void]] : []),
+                  ].map(([label, fn]) => (
+                    <button
+                      key={label as string}
+                      type="button"
+                      className="w-full text-left px-3 py-2 rounded-lg hover:bg-coffee-light"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        (fn as () => void)();
+                      }}
+                    >
+                      {label as string}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <input ref={importRef} type="file" accept="application/json,.json" className="hidden" onChange={(e) => importJson(e.target.files?.[0])} />
+            </div>
+          </div>
+        </div>
+      </header>
+
+      {role === 'UNREGISTERED' && (
+        <div className="no-print bg-amber-50 border-b border-amber-200 text-amber-950 text-xs px-4 py-2 flex flex-wrap items-center gap-2">
+          <span>
+            <strong>Akun belum terdaftar</strong> ({activeEmail}) pada proyek ini. Masukkan <strong>Kode Kelompok</strong> atau <strong>Kode Pembimbing</strong> untuk bergabung.
+          </span>
+          <Button
+            size="sm"
+            variant="primary"
+            className="ml-auto"
+            onClick={() => {
+              setJoinErr(null);
+              setJoinOpen(true);
+            }}
+          >
+            Gabung Kode
+          </Button>
+        </div>
+      )}
+
+      {saveError && (
+        <div className="no-print bg-red-50 border-b border-red-200 text-red-800 text-xs px-4 py-2">
+          {saveError}{' '}
+          <button type="button" className="underline font-semibold" onClick={exportJson}>
+            Ekspor JSON sekarang
+          </button>
+        </div>
+      )}
+
+      <div className="flex flex-1 min-h-0">
+        <aside className="no-print hidden lg:block w-72 shrink-0 border-r border-warm bg-paper/60 sticky top-[60px] h-[calc(100vh-60px)] overflow-y-auto">
+          <SectionTree selectedId={section?.id ?? ''} onSelect={select} />
+        </aside>
+
+        {treeOpen && (
+          <div className="no-print lg:hidden fixed inset-0 z-40 flex" onClick={() => setTreeOpen(false)}>
+            <div className="absolute inset-0 bg-ink/30" />
+            <aside className="relative w-[85vw] max-w-xs h-full bg-paper border-r border-warm overflow-y-auto shadow-2xl" onClick={(e) => e.stopPropagation()}>
+              <div className="px-3 py-3 border-b border-warm space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-bold">Struktur KTI</span>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${badgeTone(resolvedRole.badge)}`}>
+                    {resolvedRole.badge}
+                  </span>
+                </div>
+                {isCloudMode && authUser ? (
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <div className="flex items-center gap-2 min-w-0">
+                      {authUser.photoURL ? (
+                        <img
+                          src={authUser.photoURL}
+                          alt={authUser.displayName}
+                          className="w-7 h-7 rounded-full border border-warm object-cover shrink-0"
+                          referrerPolicy="no-referrer"
+                        />
+                      ) : (
+                        <div className="w-7 h-7 rounded-full bg-coffee text-paper text-xs font-bold flex items-center justify-center shrink-0">
+                          {(authUser.displayName || authUser.email)[0]?.toUpperCase() || 'U'}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold truncate">{authUser.displayName}</div>
+                        <div className="text-[10px] text-ink-muted truncate">{authUser.email}</div>
+                      </div>
+                    </div>
+                    <Button size="sm" variant="ghost" onClick={signOut}>
+                      Keluar
+                    </Button>
+                  </div>
+                ) : (
+                  <select
+                    aria-label="Simulasi Akun"
+                    value={accountSelectValue}
+                    onChange={(e) => handlePresetChange(e.target.value)}
+                    className={`${inputCls} !py-1.5 text-xs font-semibold`}
+                  >
+                    {ACCOUNT_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        Simulasi: {opt.label}
+                      </option>
+                    ))}
+                    {accountPreset === 'CUSTOM' && <option value="CUSTOM">Akun: {activeEmail}</option>}
+                  </select>
+                )}
+                {showGroupSwitcher && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="w-full"
+                    onClick={() => {
+                      setTreeOpen(false);
+                      setGroupsOpen(true);
+                    }}
+                  >
+                    Daftar Kelompok KTI ({projects.length})
+                  </Button>
+                )}
+              </div>
+              <SectionTree selectedId={section?.id ?? ''} onSelect={select} />
+            </aside>
+          </div>
+        )}
+
+        <main className="flex-1 min-w-0 p-3 sm:p-5">
+          <div className={view === 'write' ? 'max-w-4xl mx-auto' : 'hidden'}>{editorArea()}</div>
+          {view === 'preview' && (
+            <PreviewPane
+              result={result}
+              compiling={compiling}
+              exportingDocx={exportingDocx}
+              error={compileError}
+              onRecompile={() => flushEditor().then(compile)}
+              onPrint={print}
+              onExportDocx={exportDocx}
+              onJump={select}
+            />
+          )}
+        </main>
+      </div>
+
+      <GroupSwitcherDrawer
+        open={groupsOpen}
+        onClose={() => setGroupsOpen(false)}
+        onOpenJoin={() => {
+          setJoinErr(null);
+          setJoinOpen(true);
+        }}
+        onOpenNew={() => setNewOpen(true)}
+      />
+      <MetadataDrawer open={metaOpen} onClose={() => setMetaOpen(false)} />
+      <LibraryDrawer open={libOpen} onClose={() => setLibOpen(false)} />
+      <RevisionDrawer open={revOpen} onClose={() => setRevOpen(false)} focusId={revFocus} onGoTo={goToRevision} />
+
+      <Modal
+        open={joinOpen}
+        onClose={() => setJoinOpen(false)}
+        title="Gabung Proyek dengan Kode"
+        subtitle="Masukkan Kode Kelompok (Siswa) atau Kode Pembimbing (PB-XXXX) untuk bergabung ke tim KTI."
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setJoinOpen(false)}>
+              Tutup
+            </Button>
+            <Button variant="primary" onClick={submitJoinCode} disabled={joining || !joinCode.trim()}>
+              {joining ? 'Bergabung…' : 'Gabung Sekarang'}
+            </Button>
+          </>
+        }
+      >
+        <form onSubmit={submitJoinCode} className="space-y-3">
+          {!isCloudMode ? (
+            <Field label="Email akun (Demo Lokal)">
+              <input
+                type="email"
+                className={inputCls}
+                value={joinEmail}
+                onChange={(e) => setJoinEmail(e.target.value)}
+                placeholder="nama@aliflaammiim.sch.id"
+                required
+              />
+            </Field>
+          ) : (
+            <div className="rounded-xl bg-ivory border border-warm px-3 py-2 text-xs text-ink-muted">
+              Masuk sebagai: <strong className="text-ink">{authUser?.email}</strong>
+            </div>
+          )}
+          <Field label="Kode Kelompok atau Kode Pembimbing">
+            <input
+              className={`${inputCls} font-mono uppercase tracking-wider`}
+              value={joinCode}
+              onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+              placeholder="mis. X7K9P2 atau PB-4921"
+              required
+            />
+          </Field>
+          {!isCloudMode && (
+            <div className="rounded-xl bg-ivory border border-warm p-2.5 text-[11px] text-ink-muted space-y-1">
+              <div className="font-semibold text-ink">Kode proyek saat ini (untuk uji lokal):</div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => setJoinCode(project.metadata.groupCode)}
+                  className="px-2 py-1 rounded-lg bg-paper border border-warm hover:border-coffee font-mono"
+                >
+                  Siswa: <strong>{project.metadata.groupCode}</strong>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setJoinCode(project.metadata.advisorCode)}
+                  className="px-2 py-1 rounded-lg bg-paper border border-warm hover:border-coffee font-mono"
+                >
+                  Pembimbing: <strong>{project.metadata.advisorCode}</strong>
+                </button>
+              </div>
+            </div>
+          )}
+          {joinErr && <p className="text-xs text-red-700 font-semibold">{joinErr}</p>}
+        </form>
+      </Modal>
+
+      <Modal
+        open={newOpen}
+        onClose={() => setNewOpen(false)}
+        title="Proyek Baru"
+        subtitle={
+          isCloudMode
+            ? 'Proyek baru akan disimpan ke Cloud Firestore dan ditambahkan ke Daftar Kelompok KTI Anda.'
+            : 'Proyek saat ini akan diganti. Ekspor JSON terlebih dahulu jika ingin menyimpan cadangan.'
+        }
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setNewOpen(false)}>
+              Batal
+            </Button>
+            <Button onClick={exportJson}>Ekspor dulu</Button>
+            <Button onClick={() => newProject(true)} disabled={creatingProject}>
+              Muat contoh
+            </Button>
+            <Button variant="primary" onClick={() => newProject(false)} disabled={creatingProject}>
+              {creatingProject ? 'Membuat…' : 'Proyek kosong'}
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm text-ink-muted">Pilih “Proyek kosong” untuk memulai KTI baru dengan struktur BAB I–V terkunci, atau “Muat contoh” untuk melihat semua fitur.</p>
+      </Modal>
+
+      {/* Off-screen host used by Pass 1 / Pass 2 to measure real A4 page boxes. */}
+      <div ref={measureRef} className="kti-measure" aria-hidden="true" />
+
+      {printPages &&
+        createPortal(
+          printPages.map((p) => <A4Page key={p.index} page={p} />),
+          document.getElementById('print-root')!,
+        )}
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ToastProvider>
+      <ProjectProvider>
+        <AuthGate>
+          <Studio />
+        </AuthGate>
+      </ProjectProvider>
+    </ToastProvider>
+  );
+}
