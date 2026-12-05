@@ -19,7 +19,7 @@ import { exportProjectToDocx } from './utils/exportDocx';
 import { downloadText } from './utils/html';
 import { isAutoSection, sectionKind, visibleSections } from './utils/tree';
 
-type View = 'write' | 'preview';
+type View = 'edit' | 'split' | 'preview';
 
 const ACCOUNT_OPTIONS: { value: Exclude<AccountPreset, 'CUSTOM'>; label: string }[] = [
   { value: 'KOORDINATOR', label: 'Koordinator KTI' },
@@ -59,7 +59,12 @@ function Studio() {
   } = useProject();
   const toast = useToast();
   const [selectedId, setSelectedId] = useState('bab-1-1');
-  const [view, setView] = useState<View>('write');
+  const [isDesktop, setIsDesktop] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 1024 : true));
+  const [view, setView] = useState<View>(() => (typeof window !== 'undefined' && window.innerWidth >= 1024 ? 'split' : 'edit'));
+  const [splitPct, setSplitPct] = useState(50);
+  const splitWrapRef = useRef<HTMLDivElement>(null);
+  const previewScrollRef = useRef<HTMLDivElement>(null);
+  const draggingSplit = useRef(false);
   const [treeOpen, setTreeOpen] = useState(false);
   const [groupsOpen, setGroupsOpen] = useState(false);
   const [metaOpen, setMetaOpen] = useState(false);
@@ -93,6 +98,38 @@ function Studio() {
   const section = visible.find((s) => s.id === selectedId) || visible.find((s) => s.id === 'bab-1') || visible[0];
   const openRevs = project.revisions.filter((r) => !r.resolved).length;
   const showGroupSwitcher = projects.length > 1 || isCoordinator;
+  const effectiveView: View = view === 'split' && !isDesktop ? 'edit' : view;
+  const showPreview = effectiveView === 'preview' || effectiveView === 'split';
+
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onChange = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    setIsDesktop(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const startDragSplit = (e: React.MouseEvent) => {
+    e.preventDefault();
+    draggingSplit.current = true;
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    const onMove = (ev: MouseEvent) => {
+      if (!draggingSplit.current || !splitWrapRef.current) return;
+      const rect = splitWrapRef.current.getBoundingClientRect();
+      const pct = ((ev.clientX - rect.left) / rect.width) * 100;
+      setSplitPct(Math.min(70, Math.max(30, pct)));
+    };
+    const onUp = () => {
+      draggingSplit.current = false;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
 
   /* ---------- Two-pass compile & exports ---------- */
 
@@ -120,13 +157,13 @@ function Studio() {
     }
   }, []);
 
-  // Live preview: recompile (debounced) whenever the project changes while the preview is open.
+  // Live preview: recompile (450ms debounced) whenever the project changes in Split or Preview mode.
   useEffect(() => {
-    if (view !== 'preview') return;
-    const t = window.setTimeout(() => compile(), result ? 700 : 50);
+    if (!showPreview) return;
+    const t = window.setTimeout(() => compile(), result ? 450 : 50);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project, view, compile]);
+  }, [project, showPreview, compile]);
 
   // Reset compiled preview when switching projects
   useEffect(() => {
@@ -203,9 +240,9 @@ function Studio() {
 
   const select = (id: string) => {
     setSelectedId(id);
-    setView('write');
+    if (view === 'preview') setView('edit');
     setTreeOpen(false);
-    window.scrollTo({ top: 0 });
+    if (effectiveView !== 'split') window.scrollTo({ top: 0 });
   };
 
   const goToRevision = (sectionId: string, revId: string) => {
@@ -440,14 +477,22 @@ function Studio() {
               )}
             </Button>
             <div className="inline-flex shrink-0 whitespace-nowrap p-0.5 rounded-xl bg-paper border border-warm text-[11px] font-semibold">
-              {(['write', 'preview'] as const).map((v) => (
+              {(
+                [
+                  ['edit', 'Edit', 'inline-flex'],
+                  ['split', 'Split', 'hidden lg:inline-flex'],
+                  ['preview', 'Preview', 'inline-flex'],
+                ] as const
+              ).map(([v, label, vis]) => (
                 <button
                   key={v}
                   type="button"
                   onClick={() => setView(v)}
-                  className={`shrink-0 whitespace-nowrap px-2.5 py-1.5 rounded-lg ${view === v ? 'bg-ink text-paper' : 'text-ink-muted'}`}
+                  className={`${vis} items-center justify-center shrink-0 whitespace-nowrap px-2.5 py-1.5 rounded-lg transition ${
+                    effectiveView === v ? 'bg-ink text-paper' : 'text-ink-muted hover:text-ink'
+                  }`}
                 >
-                  {v === 'write' ? 'Tulis' : 'A4'}
+                  {label}
                 </button>
               ))}
             </div>
@@ -614,21 +659,56 @@ function Studio() {
           </div>
         )}
 
-        <main className="flex-1 min-w-0 p-3 sm:p-5">
-          <div className={view === 'write' ? 'max-w-4xl mx-auto' : 'hidden'}>{editorArea()}</div>
-          {view === 'preview' && (
-            <PreviewPane
-              result={result}
-              compiling={compiling}
-              exportingDocx={exportingDocx}
-              error={compileError}
-              onRecompile={() => flushEditor().then(compile)}
-              onPrint={print}
-              onExportDocx={exportDocx}
-              onJump={select}
-            />
-          )}
-        </main>
+        {effectiveView === 'split' ? (
+          <main ref={splitWrapRef} className="flex-1 min-w-0 flex h-[calc(100vh-60px)] overflow-hidden">
+            <div className="h-full overflow-y-auto p-3 sm:p-4 min-w-0" style={{ width: `${splitPct}%` }}>
+              <div className="max-w-3xl mx-auto">{editorArea()}</div>
+            </div>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Ubah lebar panel Edit dan Pratinjau"
+              title="Seret untuk ubah lebar panel · klik ganda untuk 50/50"
+              onMouseDown={startDragSplit}
+              onDoubleClick={() => setSplitPct(50)}
+              className="no-print w-2 shrink-0 cursor-col-resize bg-warm/40 hover:bg-coffee/25 transition flex items-center justify-center group select-none"
+            >
+              <div className="w-1 h-10 rounded-full bg-warm group-hover:bg-coffee transition" />
+            </div>
+            <div ref={previewScrollRef} className="flex-1 min-w-0 h-full overflow-y-auto p-3 sm:p-4 bg-ivory/70">
+              <PreviewPane
+                result={result}
+                compiling={compiling}
+                exportingDocx={exportingDocx}
+                error={compileError}
+                activeSectionId={section?.id}
+                splitMode
+                scrollContainerRef={previewScrollRef}
+                onRecompile={() => flushEditor().then(compile)}
+                onPrint={print}
+                onExportDocx={exportDocx}
+                onJump={select}
+              />
+            </div>
+          </main>
+        ) : (
+          <main className="flex-1 min-w-0 p-3 sm:p-5">
+            <div className={effectiveView === 'edit' ? 'max-w-4xl mx-auto' : 'hidden'}>{editorArea()}</div>
+            {effectiveView === 'preview' && (
+              <PreviewPane
+                result={result}
+                compiling={compiling}
+                exportingDocx={exportingDocx}
+                error={compileError}
+                activeSectionId={section?.id}
+                onRecompile={() => flushEditor().then(compile)}
+                onPrint={print}
+                onExportDocx={exportDocx}
+                onJump={select}
+              />
+            )}
+          </main>
+        )}
       </div>
 
       <GroupSwitcherDrawer

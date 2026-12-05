@@ -104,6 +104,12 @@ html, body {
 
 .toc-preview-row:hover { background: #fdf6e7; }
 
+.preview-active-sec {
+  background: rgba(253, 236, 200, 0.55);
+  border-radius: 3px;
+  box-shadow: 0 0 0 2px rgba(111, 78, 55, 0.18);
+}
+
 @media print {
   .no-print { display: none !important; }
 }

@@ -241,9 +241,15 @@ export default function SectionEditor({
   };
 
   const exec = (cmd: string, value?: string) => {
-    const ed = editorRef.current!;
-    restoreRange(ed, savedRange.current);
+    const ed = editorRef.current;
+    if (!ed) return;
+    if (!selectionRangeIn(ed)) {
+      restoreRange(ed, savedRange.current);
+    }
     document.execCommand(cmd, false, value);
+    const nextRange = selectionRangeIn(ed);
+    if (nextRange) savedRange.current = nextRange.cloneRange();
+    refreshEmpty();
     scheduleCommit();
   };
 
@@ -505,7 +511,7 @@ export default function SectionEditor({
           {tb('Superskrip', <span>x²</span>, () => exec('superscript'))}
           {tb('Subskrip', <span>x₂</span>, () => exec('subscript'))}
           {tb('Daftar bernomor', <span className="text-xs">1.</span>, () => exec('insertOrderedList'))}
-          {tb('Daftar butir', <span>•</span>, () => exec('insertUnorderedList'))}
+          {tb('Daftar berpoin', <span>•</span>, () => exec('insertUnorderedList'))}
           <span className="w-px h-6 bg-warm mx-0.5" />
           {tb('Σ Rumus matematika (KaTeX)', <span className="font-serif text-base">Σ</span>, () => setMath({ tex: '', display: false, editing: false }), '!px-3')}
           {tb('Sisipkan tabel', <span className="text-xs">Tabel</span>, () => setDialog('table'))}

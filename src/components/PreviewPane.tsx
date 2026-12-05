@@ -1,7 +1,7 @@
 /**
  * Live A4 preview of the two-pass compiled document + page map (TOC / Tabel / Gambar).
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import type { CompileResult, CompiledPage } from '../compiler/paginate';
 import { buildTocEntries } from '../compiler/compileDocument';
 import { useProject } from '../state/ProjectContext';
@@ -24,6 +24,9 @@ export default function PreviewPane({
   compiling,
   exportingDocx,
   error,
+  activeSectionId,
+  splitMode = false,
+  scrollContainerRef,
   onRecompile,
   onPrint,
   onExportDocx,
@@ -33,6 +36,9 @@ export default function PreviewPane({
   compiling: boolean;
   exportingDocx: boolean;
   error: string | null;
+  activeSectionId?: string;
+  splitMode?: boolean;
+  scrollContainerRef?: RefObject<HTMLDivElement>;
   onRecompile: () => void;
   onPrint: () => void;
   onExportDocx: () => void;
@@ -43,6 +49,8 @@ export default function PreviewPane({
   const [width, setWidth] = useState(800);
   const [zoom, setZoom] = useState<'fit' | number>('fit');
   const [showMap, setShowMap] = useState(false);
+  const [activePageIdx, setActivePageIdx] = useState<number | null>(null);
+  const lastScrolledKey = useRef<string>('');
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -55,46 +63,115 @@ export default function PreviewPane({
   const scale = zoom === 'fit' ? Math.min(1.25, Math.max(0.3, (width - 24) / PAGE_W_PX)) : zoom;
   const toc = result ? buildTocEntries(project) : [];
 
+  const scrollToElement = (el: HTMLElement) => {
+    const scroller = scrollContainerRef?.current;
+    if (scroller) {
+      const sRect = scroller.getBoundingClientRect();
+      const pRect = el.getBoundingClientRect();
+      const targetTop = pRect.top - sRect.top + scroller.scrollTop - 72;
+      scroller.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+    } else {
+      const top = el.getBoundingClientRect().top + window.scrollY - 140; // below sticky header + toolbar
+      window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    }
+  };
+
+  // Auto-scroll to & subtly highlight the page containing the active section.
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap || !result || !activeSectionId) {
+      setActivePageIdx(null);
+      return;
+    }
+
+    wrap.querySelectorAll('.preview-active-sec').forEach((el) => el.classList.remove('preview-active-sec'));
+
+    const escaped = CSS.escape(activeSectionId);
+    const headingEl = wrap.querySelector<HTMLElement>(`[data-toc-id="${escaped}"], [data-sec-id="${escaped}"]`);
+    let pageWrap: HTMLElement | null = headingEl ? headingEl.closest<HTMLElement>('[data-page-index]') : null;
+    if (!pageWrap) {
+      pageWrap = wrap.querySelector<HTMLElement>(`[data-unit-key="${escaped}"]`);
+    }
+    if (!pageWrap) {
+      setActivePageIdx(null);
+      return;
+    }
+
+    if (headingEl) {
+      headingEl.classList.add('preview-active-sec');
+    }
+
+    const idx = Number(pageWrap.getAttribute('data-page-index'));
+    setActivePageIdx(Number.isFinite(idx) ? idx : null);
+
+    const scrollKey = `${activeSectionId}:${result.compiledAt}`;
+    const sectionChanged = !lastScrolledKey.current.startsWith(`${activeSectionId}:`);
+    lastScrolledKey.current = scrollKey;
+
+    const scroller = scrollContainerRef?.current;
+    if (scroller) {
+      const sRect = scroller.getBoundingClientRect();
+      const pRect = pageWrap.getBoundingClientRect();
+      const alreadyVisible = pRect.top >= sRect.top + 36 && pRect.top <= sRect.bottom - 120;
+      if (sectionChanged || !alreadyVisible) {
+        scrollToElement(pageWrap);
+      }
+    } else if (sectionChanged && !splitMode) {
+      scrollToElement(pageWrap);
+    }
+  }, [activeSectionId, result, scrollContainerRef, splitMode]);
+
   const jumpToPage = (label: string | undefined) => {
     if (!label) return;
     const el = wrapRef.current?.querySelector<HTMLElement>(`[data-page-label="${CSS.escape(label)}"]`);
     if (!el) return;
-    const top = el.getBoundingClientRect().top + window.scrollY - 140; // below sticky header + toolbar
-    window.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    scrollToElement(el);
   };
 
   return (
     <div className="space-y-3">
-      <div className="bg-paper rounded-2xl border border-warm px-3.5 py-2.5 flex flex-wrap items-center gap-2 sticky top-[60px] z-20 shadow-sm">
+      <div
+        className={`bg-paper rounded-2xl border border-warm px-3.5 py-2.5 flex flex-wrap items-center gap-2 sticky z-20 shadow-sm ${
+          splitMode ? 'top-0' : 'top-[60px]'
+        }`}
+      >
         <div className="min-w-0 flex-1">
-          <div className="text-sm font-bold">Pratinjau A4 · Penyusun Dua Tahap</div>
-          <div className="text-[11px] text-ink-muted">
+          <div className="text-sm font-bold truncate">
+            {splitMode ? 'Pratinjau A4 Langsung' : 'Pratinjau A4 · Penyusun Dua Tahap'}
+          </div>
+          <div className="text-[11px] text-ink-muted truncate">
             {compiling
-              ? 'Pass 1: mengukur batas halaman… Pass 2: menyuntikkan nomor ke Daftar Isi…'
+              ? 'Menyusun ulang halaman A4…'
               : result
-                ? `${result.pages.length} halaman · Pass 1 mengukur, Pass 2 menyuntik Daftar Isi · ${result.passes} pass${result.stable ? ' (stabil)' : ' (belum stabil)'} · ${result.durationMs} ms`
+                ? splitMode
+                  ? `${result.pages.length} halaman · ${result.passes} pass · ${result.durationMs} ms`
+                  : `${result.pages.length} halaman · Pass 1 mengukur, Pass 2 menyuntik Daftar Isi · ${result.passes} pass${result.stable ? ' (stabil)' : ' (belum stabil)'} · ${result.durationMs} ms`
                 : 'Belum disusun.'}
           </div>
         </div>
-        <div className="flex items-center gap-1">
-          <Button size="sm" variant={zoom === 'fit' ? 'primary' : 'secondary'} onClick={() => setZoom('fit')}>
+        <div className="flex items-center gap-1 flex-wrap shrink-0">
+          <Button size="sm" className="shrink-0 whitespace-nowrap" variant={zoom === 'fit' ? 'primary' : 'secondary'} onClick={() => setZoom('fit')}>
             Pas
           </Button>
-          <Button size="sm" variant={zoom === 1 ? 'primary' : 'secondary'} onClick={() => setZoom(1)}>
+          <Button size="sm" className="shrink-0 whitespace-nowrap" variant={zoom === 1 ? 'primary' : 'secondary'} onClick={() => setZoom(1)}>
             100%
           </Button>
-          <Button size="sm" variant={showMap ? 'primary' : 'secondary'} onClick={() => setShowMap((v) => !v)}>
-            Peta Halaman
+          <Button size="sm" className="shrink-0 whitespace-nowrap" variant={showMap ? 'primary' : 'secondary'} onClick={() => setShowMap((v) => !v)}>
+            {splitMode ? 'Peta' : 'Peta Halaman'}
           </Button>
-          <Button size="sm" onClick={onRecompile} disabled={compiling}>
-            ↻ Susun ulang
+          <Button size="sm" className="shrink-0 whitespace-nowrap" onClick={onRecompile} disabled={compiling} title="Susun ulang pratinjau A4">
+            {splitMode ? '↻' : '↻ Susun ulang'}
           </Button>
-          <Button size="sm" variant="dark" onClick={onPrint} disabled={compiling}>
-            🖨 Cetak / Simpan PDF
-          </Button>
-          <Button size="sm" variant="primary" onClick={onExportDocx} disabled={compiling || exportingDocx}>
-            {exportingDocx ? '⏳ Menyusun .docx…' : '📄 Simpan .docx'}
-          </Button>
+          {!splitMode && (
+            <>
+              <Button size="sm" className="shrink-0 whitespace-nowrap" variant="dark" onClick={onPrint} disabled={compiling}>
+                🖨 Cetak / Simpan PDF
+              </Button>
+              <Button size="sm" className="shrink-0 whitespace-nowrap" variant="primary" onClick={onExportDocx} disabled={compiling || exportingDocx}>
+                {exportingDocx ? '⏳ Menyusun .docx…' : '📄 Simpan .docx'}
+              </Button>
+            </>
+          )}
         </div>
       </div>
 
@@ -157,15 +234,33 @@ export default function PreviewPane({
         </div>
       )}
 
-      <div ref={wrapRef} className={`flex flex-col items-center gap-5 pb-24 transition-opacity ${compiling ? 'opacity-60' : ''}`}>
-        {result?.pages.map((p) => (
-          <div key={p.index} data-page-label={p.label ?? 'cover'} className="relative" style={{ width: PAGE_W_PX * scale, height: PAGE_H_PX * scale }}>
-            <div className="page-scaler page-shadow absolute top-0 left-0" style={{ transform: `scale(${scale})` }}>
-              <A4Page page={p} />
+      <div ref={wrapRef} className={`flex flex-col items-center gap-5 pb-24 transition-opacity ${compiling ? 'opacity-70' : ''}`}>
+        {result?.pages.map((p) => {
+          const isCurrent = activePageIdx === p.index;
+          return (
+            <div
+              key={p.index}
+              data-page-index={p.index}
+              data-unit-key={p.unitKey}
+              data-page-label={p.label ?? 'cover'}
+              className={`relative transition-shadow rounded-sm ${
+                isCurrent ? 'ring-2 ring-coffee/60 ring-offset-2 ring-offset-ivory' : ''
+              }`}
+              style={{ width: PAGE_W_PX * scale, height: PAGE_H_PX * scale }}
+            >
+              <div className="page-scaler page-shadow absolute top-0 left-0" style={{ transform: `scale(${scale})` }}>
+                <A4Page page={p} />
+              </div>
+              <div
+                className={`absolute -left-1 top-1 -translate-x-full text-[10px] font-mono hidden xl:block ${
+                  isCurrent ? 'text-coffee font-bold' : 'text-ink-muted'
+                }`}
+              >
+                {p.label ?? 'sampul'}
+              </div>
             </div>
-            <div className="absolute -left-1 top-1 -translate-x-full text-[10px] text-ink-muted font-mono hidden xl:block">{p.label ?? 'sampul'}</div>
-          </div>
-        ))}
+          );
+        })}
         {!result && !compiling && (
           <div className="py-20 text-sm text-ink-muted">
             <Button variant="primary" onClick={onRecompile}>

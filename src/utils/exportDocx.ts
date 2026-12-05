@@ -658,15 +658,57 @@ async function convertFigure(figEl: HTMLElement, project: KtiProject): Promise<F
   return out;
 }
 
-async function convertHtmlBlocks(html: string, project: KtiProject): Promise<FileChild[]> {
-  if (!html || !html.trim()) return [];
-  const body = parseInert(html);
-  sanitizeRoot(body);
-  unwrapMarks(body);
+function convertList(listEl: HTMLElement, depth = 0): Paragraph[] {
+  const tag = listEl.tagName.toUpperCase();
+  const start = Number(listEl.getAttribute('start') || '1');
+  const items = Array.from(listEl.children).filter((c) => c.tagName === 'LI');
+  const out: Paragraph[] = [];
+  const left = 420 + depth * 360;
 
+  items.forEach((li, idx) => {
+    const marker = tag === 'OL' ? `${start + idx}.\t` : '•\t';
+    const inlineRuns: TextRun[] = [];
+    const nestedLists: HTMLElement[] = [];
+
+    for (const child of Array.from(li.childNodes)) {
+      if (child.nodeType === Node.ELEMENT_NODE) {
+        const childEl = child as HTMLElement;
+        const cTag = childEl.tagName.toUpperCase();
+        if (cTag === 'OL' || cTag === 'UL') {
+          nestedLists.push(childEl);
+          continue;
+        }
+      }
+      inlineRuns.push(...nodeToRuns(child, { size: SIZE_BODY }));
+    }
+
+    out.push(
+      new Paragraph({
+        alignment: AlignmentType.JUSTIFIED,
+        spacing: { before: 0, after: 0, line: LINE_1_5, lineRule: LineRuleType.AUTO },
+        indent: { left, hanging: 360 },
+        tabStops: [{ type: TabStopType.LEFT, position: left }],
+        children: [
+          new TextRun({ text: marker, font: FONT_BODY, size: SIZE_BODY }),
+          ...inlineRuns,
+        ],
+      }),
+    );
+
+    for (const nested of nestedLists) {
+      out.push(...convertList(nested, depth + 1));
+    }
+  });
+
+  return out;
+}
+
+const BLOCK_CHILD_TAGS = new Set(['P', 'DIV', 'OL', 'UL', 'TABLE', 'FIGURE', 'BLOCKQUOTE']);
+
+async function convertChildNodes(parent: Node, project: KtiProject): Promise<FileChild[]> {
   const out: FileChild[] = [];
 
-  for (const node of Array.from(body.childNodes)) {
+  for (const node of Array.from(parent.childNodes)) {
     if (node.nodeType === Node.TEXT_NODE) {
       const txt = (node.textContent || '').trim();
       if (txt) out.push(bodyParagraph([new TextRun({ text: txt, font: FONT_BODY, size: SIZE_BODY })]));
@@ -750,24 +792,13 @@ async function convertHtmlBlocks(html: string, project: KtiProject): Promise<Fil
 
     // Ordered / Unordered lists
     if (tag === 'OL' || tag === 'UL') {
-      const start = Number(el.getAttribute('start') || '1');
-      const items = Array.from(el.children).filter((c) => c.tagName === 'LI');
-      items.forEach((li, idx) => {
-        const marker = tag === 'OL' ? `${start + idx}.\t` : '•\t';
-        const runs = [
-          new TextRun({ text: marker, font: FONT_BODY, size: SIZE_BODY }),
-          ...nodeToRuns(li, { size: SIZE_BODY }),
-        ];
-        out.push(
-          new Paragraph({
-            alignment: AlignmentType.JUSTIFIED,
-            spacing: { before: 0, after: 0, line: LINE_1_5, lineRule: LineRuleType.AUTO },
-            indent: { left: 420, hanging: 360 },
-            tabStops: [{ type: TabStopType.LEFT, position: 420 }],
-            children: runs,
-          }),
-        );
-      });
+      out.push(...convertList(el));
+      continue;
+    }
+
+    // Generic container div wrapping nested blocks (e.g. contenteditable wrapper around <ol>/<ul>/<p>)
+    if (tag === 'DIV' && Array.from(el.children).some((c) => BLOCK_CHILD_TAGS.has(c.tagName.toUpperCase()))) {
+      out.push(...(await convertChildNodes(el, project)));
       continue;
     }
 
@@ -779,6 +810,14 @@ async function convertHtmlBlocks(html: string, project: KtiProject): Promise<Fil
   }
 
   return out;
+}
+
+async function convertHtmlBlocks(html: string, project: KtiProject): Promise<FileChild[]> {
+  if (!html || !html.trim()) return [];
+  const body = parseInert(html);
+  sanitizeRoot(body);
+  unwrapMarks(body);
+  return convertChildNodes(body, project);
 }
 
 /* ------------------------------------------------------------------ */
