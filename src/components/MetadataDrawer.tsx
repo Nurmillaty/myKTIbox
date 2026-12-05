@@ -39,14 +39,15 @@ export default function MetadataDrawer({ open, onClose }: { open: boolean; onClo
         <section className="space-y-3 rounded-xl border border-warm bg-ivory/70 p-3">
           <h3 className="text-xs font-bold uppercase tracking-wider text-coffee">Kode Akses Tim (Firestore)</h3>
           <div className="grid sm:grid-cols-2 gap-3">
-            <Field label="Kode Kelompok (Siswa)" hint="6 karakter untuk anggota siswa.">
+            <Field label="Kode Kelompok (Siswa)" hint="Untuk anggota siswa (dapat disesuaikan, mis. KTI-01).">
               <div className="flex gap-1.5">
                 <input
                   disabled={readOnly}
-                  className={`${inputCls} font-mono tracking-widest uppercase`}
-                  maxLength={6}
+                  className={`${inputCls} font-mono tracking-wider uppercase`}
+                  maxLength={12}
+                  placeholder="mis. KTI-01"
                   value={m.groupCode}
-                  onChange={(e) => set({ groupCode: e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) })}
+                  onChange={(e) => set({ groupCode: e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12) })}
                 />
                 <Button size="sm" onClick={() => copyCode('Kode Kelompok', m.groupCode)} title="Salin Kode Kelompok">
                   Salin
@@ -58,14 +59,15 @@ export default function MetadataDrawer({ open, onClose }: { open: boolean; onClo
                 )}
               </div>
             </Field>
-            <Field label="Kode Pembimbing" hint="Format PB-XXXX untuk gabung Pembimbing.">
+            <Field label="Kode Pembimbing" hint="Untuk gabung Pembimbing (dapat disesuaikan, mis. PB-01).">
               <div className="flex gap-1.5">
                 <input
                   disabled={readOnly}
                   className={`${inputCls} font-mono tracking-wider uppercase`}
-                  maxLength={10}
+                  maxLength={12}
+                  placeholder="mis. PB-01"
                   value={m.advisorCode}
-                  onChange={(e) => set({ advisorCode: e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 10) })}
+                  onChange={(e) => set({ advisorCode: e.target.value.toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 12) })}
                 />
                 <Button size="sm" onClick={() => copyCode('Kode Pembimbing', m.advisorCode)} title="Salin Kode Pembimbing">
                   Salin

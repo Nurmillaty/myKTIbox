@@ -11,6 +11,7 @@
  */
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -90,7 +91,7 @@ export function resolveUserRole(
       role: 'KOORDINATOR',
       displayName: 'Koordinator KTI',
       badge: 'Koordinator KTI',
-      canEditContent: false,
+      canEditContent: true,
       canReview: true,
       canEditMetadata: true,
     };
@@ -197,6 +198,8 @@ export interface StorageAdapter {
   getProject(id?: string): Promise<KtiProject | null>;
   /** Persists the whole project document (last-write-wins, merge-safe). */
   saveProject(project: KtiProject): Promise<void>;
+  /** Permanently deletes a project document by id (Koordinator KTI only). */
+  deleteProject(id: string): Promise<void>;
   /** Serializes a project to a portable, pretty-printed JSON string (backup / transfer). */
   exportProjectJson(project: KtiProject): Promise<string>;
   /** Validates + imports a JSON backup, persists it, and returns the parsed project. */
@@ -305,6 +308,13 @@ export class LocalStorageAdapter implements StorageAdapter {
         throw new StorageQuotaError();
       }
       throw err;
+    }
+  }
+
+  async deleteProject(id: string): Promise<void> {
+    this.store.removeItem(PREFIX + id);
+    if (this.store.getItem(ACTIVE_KEY) === id) {
+      this.store.removeItem(ACTIVE_KEY);
     }
   }
 
@@ -418,6 +428,17 @@ export class FirestoreAdapter implements StorageAdapter {
       window.localStorage.setItem(ACTIVE_KEY, project.id);
     } catch {
       // Ignore localStorage quota errors when saving active id
+    }
+  }
+
+  async deleteProject(id: string): Promise<void> {
+    await deleteDoc(doc(this.firestore, PROJECTS_COL, id));
+    try {
+      if (window.localStorage.getItem(ACTIVE_KEY) === id) {
+        window.localStorage.removeItem(ACTIVE_KEY);
+      }
+    } catch {
+      // ignore
     }
   }
 

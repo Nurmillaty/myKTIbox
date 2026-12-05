@@ -53,6 +53,7 @@ export interface SessionCtx {
   selectProject: (projectId: string) => void;
   refreshProjects: () => Promise<void>;
   createNewProject: (withSamples: boolean) => Promise<KtiProject>;
+  deleteProject: (projectId: string) => Promise<void>;
   update: (fn: (p: KtiProject) => KtiProject) => void;
   replaceProject: (p: KtiProject) => void;
   saveState: SaveState;
@@ -147,6 +148,10 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
 
   // Track whether the current `project` state has local unsaved edits.
   const dirtyRef = useRef(false);
+  const projectsRef = useRef(projects);
+  projectsRef.current = projects;
+  const projectRef = useRef(project);
+  projectRef.current = project;
 
   // Load projects for a given cloud user email.
   const loadCloudProjects = useCallback(
@@ -185,11 +190,15 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       let cancelled = false;
       setAuthState('demo');
       setLoadingProjects(true);
-      adapter.getProject().then((p) => {
+      Promise.all([adapter.getProject(), adapter.listProjectsForUser('')]).then(([p, all]) => {
         if (cancelled) return;
-        const initial = p ? normalizeNumbering(pruneAttachments(p)) : createDefaultProject(true);
-        dirtyRef.current = !p;
-        setProjects([initial]);
+        const normalizedAll = all.map((item) => normalizeNumbering(pruneAttachments(item)));
+        const initial = p
+          ? normalizeNumbering(pruneAttachments(p))
+          : normalizedAll[0] ?? createDefaultProject(true);
+        const merged = [initial, ...normalizedAll.filter((item) => item.id !== initial.id)];
+        dirtyRef.current = !p && normalizedAll.length === 0;
+        setProjects(merged);
         setProject(initial);
         setLoadingProjects(false);
       });
@@ -349,6 +358,29 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     [isCloudMode, authUser, coordinatorEmails, adapter],
   );
 
+  const deleteProject = useCallback(
+    async (projectId: string): Promise<void> => {
+      await adapter.deleteProject(projectId);
+      const nextList = projectsRef.current.filter((item) => item.id !== projectId);
+      setProjects(nextList);
+      if (projectRef.current?.id === projectId) {
+        const nextActive = nextList[0] ?? null;
+        dirtyRef.current = false;
+        setProject(nextActive);
+        setSaveState('idle');
+        setSaveError(null);
+        setEpoch((e) => e + 1);
+        try {
+          if (nextActive) localStorage.setItem(ACTIVE_PROJECT_KEY, nextActive.id);
+          else localStorage.removeItem(ACTIVE_PROJECT_KEY);
+        } catch {
+          // ignore
+        }
+      }
+    },
+    [adapter],
+  );
+
   const setAccountPreset = useCallback((preset: AccountPreset) => {
     localStorage.setItem(PRESET_KEY, preset);
     setAccountPresetState(preset);
@@ -417,7 +449,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
             role: 'KOORDINATOR' as const,
             displayName: authUser?.displayName || 'Koordinator KTI',
             badge: 'Koordinator KTI',
-            canEditContent: false,
+            canEditContent: true,
             canReview: true,
             canEditMetadata: true,
           }
@@ -442,6 +474,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       selectProject,
       refreshProjects,
       createNewProject,
+      deleteProject,
       update,
       replaceProject,
       saveState,
@@ -469,6 +502,7 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     selectProject,
     refreshProjects,
     createNewProject,
+    deleteProject,
     update,
     replaceProject,
     saveState,

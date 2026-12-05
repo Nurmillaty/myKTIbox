@@ -6,8 +6,9 @@ import { useState } from 'react';
 import type { KtiProject } from '../types/kti';
 import { resolveUserRole } from '../services/storage';
 import { useProject } from '../state/ProjectContext';
+import { copyText } from '../utils/html';
 import { chapterProgress, sectionKind, visibleSections } from '../utils/tree';
-import { Button, Drawer } from './ui';
+import { Button, Drawer, Modal, useToast } from './ui';
 
 function projectApprovalProgress(project: KtiProject): { approved: number; total: number } {
   const chapters = visibleSections(project).filter((s) => sectionKind(s) === 'chapter');
@@ -45,13 +46,38 @@ export default function GroupSwitcherDrawer({
     projects,
     selectProject,
     refreshProjects,
+    deleteProject,
     activeEmail,
     coordinatorEmails,
     isCoordinator,
     isCloudMode,
   } = useProject();
+  const toast = useToast();
   const [query, setQuery] = useState('');
   const [refreshing, setRefreshing] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<KtiProject | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const handleCopyCode = async (e: React.MouseEvent, label: string, code: string) => {
+    e.stopPropagation();
+    const ok = await copyText(code);
+    toast(ok ? `${label} (${code}) disalin` : `Gagal menyalin ${label}`);
+  };
+
+  const confirmDelete = async () => {
+    if (!deleteTarget || deleting) return;
+    setDeleting(true);
+    try {
+      const title = deleteTarget.metadata.title || 'Tanpa judul';
+      await deleteProject(deleteTarget.id);
+      setDeleteTarget(null);
+      toast(`Proyek “${title}” dihapus`);
+    } catch (err) {
+      toast(`Gagal menghapus proyek: ${(err as Error)?.message || String(err)}`);
+    } finally {
+      setDeleting(false);
+    }
+  };
 
   const q = query.trim().toLowerCase();
   const filtered = projects.filter((p) => {
@@ -72,10 +98,13 @@ export default function GroupSwitcherDrawer({
   };
 
   return (
-    <Drawer
-      open={open}
-      onClose={onClose}
-      title="Daftar Kelompok KTI"
+    <>
+      <Drawer
+        open={open}
+        onClose={() => {
+          if (!deleteTarget) onClose();
+        }}
+        title="Daftar Kelompok KTI"
       subtitle={
         isCoordinator
           ? `Tampilan Koordinator KTI · ${projects.length} kelompok terdaftar`
@@ -131,37 +160,99 @@ export default function GroupSwitcherDrawer({
             const roleForProject = resolveUserRole(activeEmail, p, coordinatorEmails);
 
             return (
-              <button
+              <div
                 key={p.id}
-                type="button"
+                role="button"
+                tabIndex={0}
                 onClick={() => {
                   selectProject(p.id);
                   onClose();
                 }}
-                className={`w-full text-left rounded-xl border p-3.5 transition space-y-2 ${
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    selectProject(p.id);
+                    onClose();
+                  }
+                }}
+                className={`w-full text-left rounded-xl border p-3.5 transition space-y-2 cursor-pointer ${
                   isActive
                     ? 'border-coffee bg-coffee-light/70 ring-2 ring-coffee/20'
                     : 'border-warm bg-paper hover:border-coffee/50 hover:bg-ivory/60'
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div className="font-bold text-xs text-ink leading-snug line-clamp-2">
+                  <div className="font-bold text-xs text-ink leading-snug line-clamp-2 flex-1 min-w-0">
                     {p.metadata.title || 'Tanpa judul'}
                   </div>
-                  <span
-                    className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold border ${roleBadgeCls(roleForProject.badge)}`}
-                  >
-                    {roleForProject.badge}
-                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span
+                      className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${roleBadgeCls(roleForProject.badge)}`}
+                    >
+                      {roleForProject.badge}
+                    </span>
+                    {isCoordinator && (
+                      <button
+                        type="button"
+                        title="Hapus proyek ini"
+                        aria-label={`Hapus proyek ${p.metadata.title || 'Tanpa judul'}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setDeleteTarget(p);
+                        }}
+                        className="inline-flex items-center justify-center w-6 h-6 rounded-lg border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 transition shrink-0"
+                      >
+                        <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <polyline points="3 6 5 6 21 6" />
+                          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                          <path d="M10 11v6" />
+                          <path d="M14 11v6" />
+                          <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+                        </svg>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="text-[11px] text-ink-muted truncate">
                   <strong>Penulis:</strong> {authorNames || 'Belum diisi'}
                 </div>
 
+                {/* Copyable Siswa & Pembimbing codes */}
+                <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                  <span className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-lg bg-ivory border border-warm text-ink">
+                    <span className="text-ink-muted">Siswa:</span>
+                    <strong className="font-mono">{p.metadata.groupCode || '—'}</strong>
+                    {p.metadata.groupCode && (
+                      <button
+                        type="button"
+                        onClick={(e) => handleCopyCode(e, 'Kode Kelompok', p.metadata.groupCode)}
+                        title="Salin Kode Kelompok (Siswa)"
+                        className="ml-0.5 px-1.5 py-0.5 rounded bg-paper border border-warm/80 hover:border-coffee text-[10px] font-semibold text-coffee transition"
+                      >
+                        Salin
+                      </button>
+                    )}
+                  </span>
+                  <span className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-lg bg-ivory border border-warm text-ink">
+                    <span className="text-ink-muted">Pembimbing:</span>
+                    <strong className="font-mono">{p.metadata.advisorCode || '—'}</strong>
+                    {p.metadata.advisorCode && (
+                      <button
+                        type="button"
+                        onClick={(e) => handleCopyCode(e, 'Kode Pembimbing', p.metadata.advisorCode)}
+                        title="Salin Kode Pembimbing"
+                        className="ml-0.5 px-1.5 py-0.5 rounded bg-paper border border-warm/80 hover:border-coffee text-[10px] font-semibold text-coffee transition"
+                      >
+                        Salin
+                      </button>
+                    )}
+                  </span>
+                </div>
+
                 <div className="flex items-center justify-between gap-2 text-[11px]">
                   <span className="px-1.5 py-0.5 rounded bg-ivory border border-warm text-[10px] font-semibold text-ink-muted">
-                    {p.metadata.docKind === 'PROPOSAL' ? 'PROPOSAL' : 'LAPORAN HASIL'} · {p.metadata.groupCode}
+                    {p.metadata.docKind === 'PROPOSAL' ? 'PROPOSAL' : 'LAPORAN HASIL'}
                   </span>
                   <span className="font-semibold text-ink">
                     {prog.approved}/{prog.total} disetujui
@@ -174,7 +265,7 @@ export default function GroupSwitcherDrawer({
                     style={{ width: `${pct}%` }}
                   />
                 </div>
-              </button>
+              </div>
             );
           })}
 
@@ -185,6 +276,37 @@ export default function GroupSwitcherDrawer({
           )}
         </div>
       </div>
-    </Drawer>
+      </Drawer>
+
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={() => !deleting && setDeleteTarget(null)}
+        title="Hapus Proyek KTI?"
+        subtitle="Tindakan ini menghapus dokumen proyek secara permanen dari Firestore dan tidak dapat dibatalkan."
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setDeleteTarget(null)} disabled={deleting}>
+              Batal
+            </Button>
+            <Button variant="danger" onClick={confirmDelete} disabled={deleting}>
+              {deleting ? 'Menghapus…' : 'Hapus Permanen'}
+            </Button>
+          </>
+        }
+      >
+        {deleteTarget && (
+          <div className="space-y-2 text-xs">
+            <div className="rounded-xl bg-ivory border border-warm p-3 space-y-1">
+              <div className="font-bold text-ink">{deleteTarget.metadata.title || 'Tanpa judul'}</div>
+              <div className="text-ink-muted">
+                Siswa: <strong className="font-mono text-ink">{deleteTarget.metadata.groupCode || '—'}</strong> · Pembimbing:{' '}
+                <strong className="font-mono text-ink">{deleteTarget.metadata.advisorCode || '—'}</strong>
+              </div>
+            </div>
+            <p className="text-ink-muted">Pastikan proyek ini memang proyek uji coba/duplikat atau sudah diekspor cadangan JSON-nya.</p>
+          </div>
+        )}
+      </Modal>
+    </>
   );
 }

@@ -251,7 +251,10 @@ function Studio() {
       setResult(null);
       setSelectedId('bab-1-1');
       setNewOpen(false);
-      toast(samples ? 'Proyek contoh dimuat' : 'Proyek baru dibuat');
+      if (!samples) {
+        setMetaOpen(true);
+      }
+      toast(samples ? 'Proyek contoh dimuat' : 'Proyek baru dibuat — lengkapi Identitas Penelitian');
     } catch (e) {
       toast(`Gagal membuat proyek: ${(e as Error).message}`);
     } finally {
@@ -291,25 +294,25 @@ function Studio() {
     <div className="min-h-screen flex flex-col">
       <header className="no-print sticky top-0 z-30 bg-ivory/95 backdrop-blur border-b border-warm h-[60px]">
         <div className="h-full px-3 sm:px-4 flex items-center gap-2">
-          <button type="button" className="lg:hidden w-9 h-9 rounded-xl border border-warm bg-paper text-lg" onClick={() => setTreeOpen(true)} aria-label="Struktur dokumen">
+          <button type="button" className="lg:hidden w-9 h-9 shrink-0 rounded-xl border border-warm bg-paper text-lg" onClick={() => setTreeOpen(true)} aria-label="Struktur dokumen">
             ☰
           </button>
           <div className="w-9 h-9 rounded-xl bg-paper border border-warm flex items-center justify-center p-1 shrink-0">
             <img src="/logo-madrasah.png" alt="Logo Madrasah" className="w-full h-full object-contain" />
           </div>
-          <div className="min-w-0 hidden sm:block">
+          <div className="min-w-0 flex-1 hidden sm:block">
             <div className="flex items-center gap-2">
               <h1 className="text-sm font-bold truncate">myKTIbox Studio</h1>
-              <span className="hidden xl:inline-flex px-2 py-0.5 rounded-full text-[10px] font-semibold bg-coffee-light text-ink-muted">
+              <span className="hidden xl:inline-flex shrink-0 whitespace-nowrap px-2 py-0.5 rounded-full text-[10px] font-semibold bg-coffee-light text-ink-muted">
                 {project.metadata.docKind === 'PROPOSAL' ? 'PROPOSAL' : 'LAPORAN HASIL'}
               </span>
               {!isCloudMode && (
-                <span className="hidden xl:inline-flex px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-900">
+                <span className="hidden xl:inline-flex shrink-0 whitespace-nowrap px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-900">
                   Demo Lokal
                 </span>
               )}
             </div>
-            <p className="text-[11px] text-ink-muted truncate max-w-[20vw]" title={project.metadata.title}>
+            <p className="text-[11px] text-ink-muted truncate" title={project.metadata.title}>
               {project.metadata.title || 'Tanpa judul'}
               {saveLabel && (
                 <>
@@ -330,23 +333,25 @@ function Studio() {
             </p>
           </div>
 
-          <div className="ml-auto flex items-center gap-1.5">
+          <div className="ml-auto flex items-center gap-1.5 shrink-0">
             {showGroupSwitcher && (
               <Button
                 size="sm"
                 variant="outline"
                 onClick={() => setGroupsOpen(true)}
-                className="hidden sm:inline-flex"
-                title="Buka Daftar Kelompok KTI"
+                className="hidden sm:inline-flex shrink-0 whitespace-nowrap"
+                title={`Buka Daftar Kelompok KTI (${projects.length} kelompok)`}
               >
-                Kelompok ({projects.length})
+                <span className="min-[1180px]:hidden" aria-hidden="true">👥</span>
+                <span className="hidden min-[1180px]:inline">Kelompok</span>
+                <span>({projects.length})</span>
               </Button>
             )}
 
             {/* Cloud Google User Chip OR Local Demo Account Simulator fallback */}
             {isCloudMode && authUser ? (
               <div
-                className="hidden md:flex items-center gap-2 pl-1.5 pr-2 py-1 rounded-xl bg-paper border border-warm"
+                className="hidden md:flex shrink-0 whitespace-nowrap items-center gap-1.5 min-[1180px]:gap-2 pl-1.5 pr-2 py-1 rounded-xl bg-paper border border-warm"
                 title={`${authUser.displayName} (${authUser.email}) · ${resolvedRole.badge}`}
               >
                 {authUser.photoURL ? (
@@ -361,30 +366,37 @@ function Studio() {
                     {(authUser.displayName || authUser.email)[0]?.toUpperCase() || 'U'}
                   </div>
                 )}
-                <span className="text-[11px] font-semibold text-ink max-w-[110px] truncate">
+                <span className="hidden min-[1180px]:inline text-[11px] font-semibold text-ink max-w-[110px] truncate">
                   {authUser.displayName}
                 </span>
-                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${badgeTone(resolvedRole.badge)}`}>
+                <span className={`shrink-0 whitespace-nowrap px-2 py-0.5 rounded-full text-[10px] font-bold border ${badgeTone(resolvedRole.badge)}`}>
                   {resolvedRole.badge}
                 </span>
                 <button
                   type="button"
                   onClick={signOut}
-                  className="text-[11px] font-semibold text-ink-muted hover:text-red-700 transition pl-1 border-l border-warm"
+                  title="Keluar akun Google"
+                  aria-label="Keluar"
+                  className="shrink-0 whitespace-nowrap inline-flex items-center gap-1 text-[11px] font-semibold text-ink-muted hover:text-red-700 transition pl-1.5 border-l border-warm"
                 >
-                  Keluar
+                  <svg className="w-3.5 h-3.5 shrink-0 min-[1180px]:hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                    <polyline points="16 17 21 12 16 7" />
+                    <line x1="21" y1="12" x2="9" y2="12" />
+                  </svg>
+                  <span className="hidden min-[1180px]:inline">Keluar</span>
                 </button>
               </div>
             ) : (
-              <div className="hidden md:flex items-center gap-1.5 px-2 py-1 rounded-xl bg-paper border border-warm" title={`Akun aktif: ${activeEmail} (${resolvedRole.badge})`}>
-                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border whitespace-nowrap ${badgeTone(resolvedRole.badge)}`}>
+              <div className="hidden md:flex shrink-0 whitespace-nowrap items-center gap-1.5 px-2 py-1 rounded-xl bg-paper border border-warm" title={`Akun aktif: ${activeEmail} (${resolvedRole.badge})`}>
+                <span className={`shrink-0 whitespace-nowrap px-2 py-0.5 rounded-full text-[10px] font-bold border ${badgeTone(resolvedRole.badge)}`}>
                   {resolvedRole.badge}
                 </span>
                 <select
                   aria-label="Simulasi Akun"
                   value={accountSelectValue}
                   onChange={(e) => handlePresetChange(e.target.value)}
-                  className="bg-transparent text-[11px] font-semibold text-ink focus:outline-none cursor-pointer pr-1 max-w-[140px]"
+                  className="bg-transparent text-[11px] font-semibold text-ink focus:outline-none cursor-pointer pr-1 max-w-[120px] min-[1180px]:max-w-[140px]"
                 >
                   {ACCOUNT_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -398,30 +410,55 @@ function Studio() {
               </div>
             )}
 
-            <Button size="sm" onClick={() => setMetaOpen(true)} className="hidden xl:inline-flex">
+            <Button size="sm" onClick={() => setMetaOpen(true)} className="hidden xl:inline-flex shrink-0 whitespace-nowrap">
               Identitas
             </Button>
-            <Button size="sm" onClick={() => setLibOpen(true)} className="hidden sm:inline-flex">
-              Pustaka ({project.references.length})
+            <Button
+              size="sm"
+              onClick={() => setLibOpen(true)}
+              className="hidden sm:inline-flex shrink-0 whitespace-nowrap"
+              title={`Pustaka (${project.references.length} referensi)`}
+            >
+              <span className="min-[1180px]:hidden" aria-hidden="true">📚</span>
+              <span className="hidden min-[1180px]:inline">Pustaka</span>
+              <span className="min-[1180px]:hidden">{project.references.length}</span>
+              <span className="hidden min-[1180px]:inline">({project.references.length})</span>
             </Button>
-            <Button size="sm" onClick={() => openRevisions()} className={openRevs ? '!border-yellow-400 !bg-yellow-100' : ''}>
-              Revisi{openRevs ? ` (${openRevs})` : ''}
+            <Button
+              size="sm"
+              onClick={() => openRevisions()}
+              className={`shrink-0 whitespace-nowrap ${openRevs ? '!border-yellow-400 !bg-yellow-100' : ''}`}
+              title={`Komentar Revisi${openRevs ? ` (${openRevs} belum selesai)` : ''}`}
+            >
+              <span className="min-[1180px]:hidden" aria-hidden="true">🖍</span>
+              <span className="hidden min-[1180px]:inline">Revisi</span>
+              {openRevs > 0 && (
+                <>
+                  <span className="min-[1180px]:hidden">{openRevs}</span>
+                  <span className="hidden min-[1180px]:inline">({openRevs})</span>
+                </>
+              )}
             </Button>
-            <div className="grid grid-cols-2 p-0.5 rounded-xl bg-paper border border-warm text-[11px] font-semibold">
+            <div className="inline-flex shrink-0 whitespace-nowrap p-0.5 rounded-xl bg-paper border border-warm text-[11px] font-semibold">
               {(['write', 'preview'] as const).map((v) => (
-                <button key={v} type="button" onClick={() => setView(v)} className={`px-2.5 py-1.5 rounded-lg ${view === v ? 'bg-ink text-paper' : 'text-ink-muted'}`}>
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => setView(v)}
+                  className={`shrink-0 whitespace-nowrap px-2.5 py-1.5 rounded-lg ${view === v ? 'bg-ink text-paper' : 'text-ink-muted'}`}
+                >
                   {v === 'write' ? 'Tulis' : 'A4'}
                 </button>
               ))}
             </div>
 
             {/* Paired export bar: PDF + native .docx */}
-            <div className="hidden sm:inline-flex items-center rounded-xl border border-coffee/30 bg-paper overflow-hidden shadow-sm">
+            <div className="hidden sm:inline-flex shrink-0 whitespace-nowrap items-center rounded-xl border border-coffee/30 bg-paper overflow-hidden shadow-sm">
               <button
                 type="button"
                 onClick={print}
                 disabled={compiling}
-                className="px-2.5 py-1.5 text-xs font-semibold text-ink hover:bg-coffee-light transition disabled:opacity-50 border-r border-warm"
+                className="shrink-0 whitespace-nowrap px-2.5 py-1.5 text-xs font-semibold text-ink hover:bg-coffee-light transition disabled:opacity-50 border-r border-warm"
                 title="Cetak atau simpan sebagai PDF (A4)"
               >
                 🖨 PDF
@@ -430,15 +467,15 @@ function Studio() {
                 type="button"
                 onClick={exportDocx}
                 disabled={compiling || exportingDocx}
-                className="px-2.5 py-1.5 text-xs font-semibold bg-coffee text-paper hover:bg-coffee/90 transition disabled:opacity-50"
+                className="shrink-0 whitespace-nowrap px-2.5 py-1.5 text-xs font-semibold bg-coffee text-paper hover:bg-coffee/90 transition disabled:opacity-50"
                 title="Unduh dokumen Microsoft Word (.docx) sesuai margin A4 4-4-3-3 cm"
               >
                 {exportingDocx ? '⏳ .docx…' : '📄 .docx'}
               </button>
             </div>
 
-            <div className="relative">
-              <button type="button" className="w-9 h-9 rounded-xl border border-warm bg-paper font-bold" onClick={() => setMenuOpen((v) => !v)} aria-label="Menu">
+            <div className="relative shrink-0">
+              <button type="button" className="w-9 h-9 shrink-0 rounded-xl border border-warm bg-paper font-bold" onClick={() => setMenuOpen((v) => !v)} aria-label="Menu">
                 ⋯
               </button>
               {menuOpen && (

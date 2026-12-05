@@ -61,7 +61,10 @@ export default function SectionEditor({
   const toast = useToast();
   const canEdit = resolvedRole.canEditContent;
   const canReview = resolvedRole.canReview;
-  const readOnly = !canEdit;
+  const isDualRole = canEdit && canReview;
+  const [coordMode, setCoordMode] = useState<'edit' | 'review'>('edit');
+  const isReviewMode = canReview && (!canEdit || coordMode === 'review');
+  const readOnly = !canEdit || isReviewMode;
 
   const editorRef = useRef<HTMLDivElement>(null);
   const savedRange = useRef<Range | null>(null);
@@ -176,7 +179,7 @@ export default function SectionEditor({
       savedRange.current = r.cloneRange();
       const cell = closestIn(ed, r.startContainer, 'td, th');
       setTableCell((prev) => (prev === cell ? prev : cell));
-      if (canReview) {
+      if (isReviewMode) {
         const txt = r.collapsed ? '' : r.toString().trim();
         if (txt) stabiloRange.current = r.cloneRange();
         setStabiloText((prev) => (txt ? txt : commentOpen ? prev : null));
@@ -184,7 +187,7 @@ export default function SectionEditor({
     };
     document.addEventListener('selectionchange', onSel);
     return () => document.removeEventListener('selectionchange', onSel);
-  }, [canReview, commentOpen]);
+  }, [isReviewMode, commentOpen]);
 
   /* ---------------- editor events ---------------- */
 
@@ -381,6 +384,42 @@ export default function SectionEditor({
     </IconButton>
   );
 
+  const modeSwitch = isDualRole && (
+    <div
+      className="inline-flex shrink-0 whitespace-nowrap p-0.5 rounded-xl bg-paper border border-warm text-[11px] font-semibold"
+      role="group"
+      aria-label="Mode editor Koordinator KTI"
+    >
+      <button
+        type="button"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => {
+          setStabiloText(null);
+          stabiloRange.current = null;
+          setCoordMode('edit');
+        }}
+        className={`shrink-0 whitespace-nowrap px-2.5 py-1 rounded-lg transition ${
+          coordMode === 'edit' ? 'bg-coffee text-paper' : 'text-ink-muted hover:text-ink'
+        }`}
+      >
+        Edit Naskah
+      </button>
+      <button
+        type="button"
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => {
+          if (timer.current !== undefined) commit();
+          setCoordMode('review');
+        }}
+        className={`shrink-0 whitespace-nowrap px-2.5 py-1 rounded-lg transition ${
+          coordMode === 'review' ? 'bg-yellow-400 text-yellow-950' : 'text-ink-muted hover:text-ink'
+        }`}
+      >
+        🖍 Review Stabilo
+      </button>
+    </div>
+  );
+
   return (
     <div className="bg-paper rounded-2xl border border-warm shadow-sm overflow-hidden">
       {/* Header */}
@@ -454,6 +493,8 @@ export default function SectionEditor({
       {/* Toolbar */}
       {!readOnly ? (
         <div className="sticky top-0 z-10 px-3 py-2 bg-ivory/95 backdrop-blur border-b border-warm flex flex-wrap items-center gap-1.5">
+          {modeSwitch}
+          {isDualRole && <span className="w-px h-6 bg-warm mx-0.5" />}
           <Button variant="primary" size="sm" onMouseDown={(e) => e.preventDefault()} onClick={openPicker} className="!py-2">
             + Sisipkan Sitasi
           </Button>
@@ -488,8 +529,9 @@ export default function SectionEditor({
             Ketik <kbd className="px-1.5 py-0.5 rounded bg-paper border border-warm font-mono text-ink font-semibold">@</kbd> untuk sitasi cepat
           </span>
         </div>
-      ) : canReview ? (
+      ) : isReviewMode ? (
         <div className="sticky top-0 z-10 px-4 py-2.5 bg-yellow-50 border-b border-yellow-300 text-xs text-yellow-900 flex flex-wrap items-center gap-2">
+          {modeSwitch}
           <span className="px-2 py-0.5 rounded-full bg-yellow-300 text-yellow-950 font-bold text-[11px]">{resolvedRole.badge}</span>
           <span className="font-semibold">{resolvedRole.displayName}</span>
           <span>— blok teks lalu ketuk “Stabilo + Komentar”. Naskah tidak dapat diubah di mode tinjauan.</span>
