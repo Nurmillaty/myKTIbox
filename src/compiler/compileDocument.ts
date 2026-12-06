@@ -22,6 +22,18 @@ export interface CompileUnit {
 
 export type PageMap = Record<string, string>;
 
+export interface FloatEntry {
+  num: string;
+  caption: string;
+  page: string;
+}
+
+export interface CompiledFrontData {
+  toc?: PageMap | null;
+  tables?: FloatEntry[];
+  figures?: FloatEntry[];
+}
+
 export interface TocEntry {
   id: string;
   level: 1 | 2 | 3;
@@ -33,14 +45,82 @@ export interface TocEntry {
 const PLACEHOLDER_FRONT = 'iii';
 const PLACEHOLDER_BODY = '00';
 
+export function formatNipLabel(nip?: string): string {
+  const clean = (nip || '').trim();
+  if (!clean) return '';
+  return /^(NIP|NUPTK)\b/i.test(clean) ? clean : `NIP/NUPTK. ${clean}`;
+}
+
+/**
+ * Scans visible sections for tables (`Tabel X.Y`) and figures (`Gambar N`) so Pass 1
+ * and fallback exports know which auto-generated list pages to include.
+ */
+export function extractFloatPlaceholders(project: KtiProject): { tables: FloatEntry[]; figures: FloatEntry[] } {
+  const tables: FloatEntry[] = [];
+  const figures: FloatEntry[] = [];
+  const seenTab = new Set<string>();
+  const seenFig = new Set<string>();
+
+  for (const s of visibleSections(project)) {
+    const html = s.contentHtml || '';
+    if (!html.includes('data-tab-num') && !html.includes('data-fig-num')) continue;
+    const body = parseInert(html);
+    body.querySelectorAll<HTMLElement>('table[data-tab-num]').forEach((t) => {
+      const num = t.getAttribute('data-tab-num') || '';
+      if (!num || seenTab.has(num)) return;
+      seenTab.add(num);
+      const cap = (t as HTMLTableElement).caption;
+      const capText = (cap?.textContent || '').replace(/^\s*Tabel\s+\S+\s*/, '').trim();
+      tables.push({ num, caption: capText, page: PLACEHOLDER_BODY });
+    });
+    body.querySelectorAll<HTMLElement>('figure[data-fig-num]').forEach((f) => {
+      const num = f.getAttribute('data-fig-num') || '';
+      if (!num || seenFig.has(num)) return;
+      seenFig.add(num);
+      const capText = (f.querySelector('figcaption')?.textContent || '').replace(/^\s*Gambar\s+\S+\s*/, '').trim();
+      figures.push({ num, caption: capText, page: PLACEHOLDER_BODY });
+    });
+  }
+
+  return { tables, figures };
+}
+
 function coverLogoHtml(): string {
   return `<img class="cover-emblem" src="/logo-madrasah.png" alt="Logo MA Alif Laam Miim Surabaya" />`;
 }
 
-export function buildTocEntries(project: KtiProject): TocEntry[] {
-  return visibleSections(project)
-    .filter((s) => s.indexedInToc && s.level <= 3)
-    .map((s) => ({ id: s.id, level: s.level as 1 | 2 | 3, prefix: s.prefix, title: s.title, zone: s.zone }));
+export function buildTocEntries(
+  project: KtiProject,
+  opts?: { hasTables?: boolean; hasFigures?: boolean },
+): TocEntry[] {
+  const detected = opts?.hasTables === undefined || opts?.hasFigures === undefined ? extractFloatPlaceholders(project) : null;
+  const hasTables = opts?.hasTables ?? (detected ? detected.tables.length > 0 : false);
+  const hasFigures = opts?.hasFigures ?? (detected ? detected.figures.length > 0 : false);
+
+  const out: TocEntry[] = [];
+  if (project.metadata.includeApprovalPage) {
+    out.push({
+      id: ID.lembarPengesahan,
+      level: 1,
+      prefix: '',
+      title: 'LEMBAR PENGESAHAN',
+      zone: 'FRONT_ROMAN',
+    });
+  }
+
+  for (const s of visibleSections(project)) {
+    if (!s.indexedInToc || s.level > 3) continue;
+    out.push({ id: s.id, level: s.level as 1 | 2 | 3, prefix: s.prefix, title: s.title, zone: s.zone });
+    if (s.id === ID.daftarIsi) {
+      if (hasTables) {
+        out.push({ id: ID.daftarTabel, level: 1, prefix: '', title: 'DAFTAR TABEL', zone: 'FRONT_ROMAN' });
+      }
+      if (hasFigures) {
+        out.push({ id: ID.daftarGambar, level: 1, prefix: '', title: 'DAFTAR GAMBAR', zone: 'FRONT_ROMAN' });
+      }
+    }
+  }
+  return out;
 }
 
 function coverHtml(project: KtiProject): string {
@@ -106,14 +186,70 @@ function kataPengantarHtml(project: KtiProject): string {
 </div>`;
 }
 
-function tocHtml(project: KtiProject, pageMap: PageMap | null): string {
-  return buildTocEntries(project)
+function lembarPengesahanHtml(project: KtiProject): string {
+  const m = project.metadata;
+  const inst = toTitleCase((m.institution || 'Madrasah Aliyah Alif Laam Miim Surabaya').toLowerCase());
+  const titleUpper = (m.title || 'JUDUL KARYA TULIS ILMIAH').toUpperCase();
+  const authors = m.authors.length ? m.authors : [{ id: 'x', name: 'Nama Siswa', nisn: 'NISN' }];
+  const adv1Nip = formatNipLabel(m.advisor1Nip);
+  const adv2Nip = formatNipLabel(m.advisor2Nip);
+  const principalNip = formatNipLabel(m.principalNip);
+  const authorsHtml = authors
+    .map(
+      (a) =>
+        `<div class="approval-author">${escapeHtml(a.name || 'Nama Siswa')} (NISN ${escapeHtml(a.nisn || '…')})</div>`,
+    )
+    .join('');
+
+  return `<h1 class="chapter-title" data-toc-id="${ID.lembarPengesahan}">LEMBAR PENGESAHAN</h1>
+<p class="approval-intro">Karya tulis ilmiah berjudul “<strong>${escapeHtml(titleUpper)}</strong>” yang disusun oleh:</p>
+<div class="approval-authors">${authorsHtml}</div>
+<p class="approval-closing">telah diperiksa, disetujui, dan disahkan sebagai karya tulis ilmiah pada ${escapeHtml(inst)}.</p>
+<p class="approval-date">${escapeHtml(m.city || 'Surabaya')}, ${escapeHtml(m.dateString || '')}</p>
+<table class="approval-sig-table no-split">
+  <tbody>
+    <tr>
+      <td>
+        <div class="approval-role">Pembimbing I,</div>
+        <div class="sig-space"></div>
+        <div class="sig-name">${escapeHtml(m.advisor1Name || '…')}</div>
+        ${adv1Nip ? `<div class="approval-nip">${escapeHtml(adv1Nip)}</div>` : ''}
+      </td>
+      <td>
+        <div class="approval-role">Pembimbing II,</div>
+        <div class="sig-space"></div>
+        <div class="sig-name">${escapeHtml(m.advisor2Name || '…')}</div>
+        ${adv2Nip ? `<div class="approval-nip">${escapeHtml(adv2Nip)}</div>` : ''}
+      </td>
+    </tr>
+  </tbody>
+</table>
+<div class="approval-principal no-split">
+  <div class="approval-role">Mengetahui,</div>
+  <div class="approval-role">Kepala ${escapeHtml(inst)},</div>
+  <div class="sig-space"></div>
+  <div class="sig-name">${escapeHtml(m.principalName || '…')}</div>
+  ${principalNip ? `<div class="approval-nip">${escapeHtml(principalNip)}</div>` : ''}
+</div>`;
+}
+
+function tocHtml(project: KtiProject, pageMap: PageMap | null, hasTables: boolean, hasFigures: boolean): string {
+  return buildTocEntries(project, { hasTables, hasFigures })
     .map((e) => {
       const page = pageMap?.[e.id] ?? (e.zone === 'FRONT_ROMAN' ? PLACEHOLDER_FRONT : PLACEHOLDER_BODY);
       const isTitled = e.level === 1 && e.prefix; // BAB I PENDAHULUAN / LAMPIRAN I …
       const title = e.level === 1 ? (/^LAMPIRAN/.test(e.prefix) ? e.title : e.title.toUpperCase()) : toTitleCase(e.title);
       const prefix = isTitled || e.level > 1 ? `<span class="toc-prefix">${escapeHtml(e.prefix)}</span>` : '';
       return `<div class="toc-row toc-l${e.level}" data-toc-ref="${e.id}"><span class="toc-label">${prefix}<span class="toc-title">${escapeHtml(title)}</span></span><span class="toc-leader"></span><span class="toc-page">${escapeHtml(page)}</span></div>`;
+    })
+    .join('');
+}
+
+function floatListHtml(kind: 'Tabel' | 'Gambar', entries: FloatEntry[]): string {
+  return entries
+    .map((e) => {
+      const prefix = `${kind} ${e.num}`;
+      return `<div class="toc-row toc-l1"><span class="toc-label"><span class="toc-prefix">${escapeHtml(prefix)}</span><span class="toc-title">${escapeHtml(e.caption || prefix)}</span></span><span class="toc-leader"></span><span class="toc-page">${escapeHtml(e.page || PLACEHOLDER_BODY)}</span></div>`;
     })
     .join('');
 }
@@ -151,18 +287,54 @@ function daftarPustakaHtml(project: KtiProject): string {
   return refs.map((r) => `<p class="dp-entry" data-ref="${escapeHtml(r.id)}">${formatDaftarPustakaHTML(r)}</p>`).join('');
 }
 
-export function compileDocument(project: KtiProject, pageMap: PageMap | null): CompileUnit[] {
+function isCompiledFrontData(v: PageMap | CompiledFrontData | null): v is CompiledFrontData {
+  return Boolean(v && ('toc' in v || 'tables' in v || 'figures' in v));
+}
+
+export function compileDocument(project: KtiProject, pageMapOrData: PageMap | CompiledFrontData | null): CompileUnit[] {
   const sections = visibleSections(project);
   const units: CompileUnit[] = [];
   const get = (id: string) => sections.find((s) => s.id === id);
 
+  const frontData = isCompiledFrontData(pageMapOrData) ? pageMapOrData : null;
+  const pageMap: PageMap | null = frontData ? (frontData.toc ?? null) : (pageMapOrData as PageMap | null);
+  const fallbackFloats = !frontData?.tables || !frontData?.figures ? extractFloatPlaceholders(project) : null;
+  const tables = frontData?.tables ?? fallbackFloats!.tables;
+  const figures = frontData?.figures ?? fallbackFloats!.figures;
+
   units.push({ key: ID.cover, zone: 'COVER', html: coverHtml(project), fixed: true });
+
+  if (project.metadata.includeApprovalPage) {
+    units.push({ key: ID.lembarPengesahan, zone: 'FRONT_ROMAN', html: lembarPengesahanHtml(project) });
+  }
 
   const kp = get(ID.kataPengantar);
   if (kp) units.push({ key: kp.id, zone: 'FRONT_ROMAN', html: chapterHeading(kp) + kataPengantarHtml(project) });
 
   const di = get(ID.daftarIsi);
-  if (di) units.push({ key: di.id, zone: 'FRONT_ROMAN', html: chapterHeading(di) + `<div class="toc">${tocHtml(project, pageMap)}</div>` });
+  if (di) {
+    units.push({
+      key: di.id,
+      zone: 'FRONT_ROMAN',
+      html: chapterHeading(di) + `<div class="toc">${tocHtml(project, pageMap, tables.length > 0, figures.length > 0)}</div>`,
+    });
+  }
+
+  if (tables.length > 0) {
+    units.push({
+      key: ID.daftarTabel,
+      zone: 'FRONT_ROMAN',
+      html: `<h1 class="chapter-title" data-toc-id="${ID.daftarTabel}">DAFTAR TABEL</h1><div class="toc">${floatListHtml('Tabel', tables)}</div>`,
+    });
+  }
+
+  if (figures.length > 0) {
+    units.push({
+      key: ID.daftarGambar,
+      zone: 'FRONT_ROMAN',
+      html: `<h1 class="chapter-title" data-toc-id="${ID.daftarGambar}">DAFTAR GAMBAR</h1><div class="toc">${floatListHtml('Gambar', figures)}</div>`,
+    });
+  }
 
   const ab = get(ID.abstrak);
   if (ab) units.push({ key: ab.id, zone: 'FRONT_ROMAN', html: chapterHeading(ab) + abstrakHtml(ab) });

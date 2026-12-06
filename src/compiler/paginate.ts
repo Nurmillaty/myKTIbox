@@ -12,7 +12,9 @@
  */
 import type { KtiProject, PaginationZone } from '../types/kti';
 import { toRoman } from '../utils/html';
-import { compileDocument, type CompileUnit, type PageMap } from './compileDocument';
+import { compileDocument, type CompileUnit, type FloatEntry, type PageMap } from './compileDocument';
+
+export type { FloatEntry };
 
 export interface CompiledPage {
   index: number;
@@ -21,12 +23,6 @@ export interface CompiledPage {
   /** Printed page label ("i", "ii", "1", …) or null for the cover. */
   label: string | null;
   html: string;
-}
-
-export interface FloatEntry {
-  num: string;
-  caption: string;
-  page: string;
 }
 
 export interface PaginationResult {
@@ -362,6 +358,11 @@ function sameMap(a: PageMap, b: PageMap): boolean {
   return ka.every((k) => a[k] === b[k]);
 }
 
+function sameFloats(a: FloatEntry[], b: FloatEntry[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every((e, i) => e.num === b[i].num && e.page === b[i].page && e.caption === b[i].caption);
+}
+
 let fontsPrimed: Promise<unknown> | null = null;
 
 /** Make sure Times New Roman / Tinos, Amiri and KaTeX fonts are loaded before measuring. */
@@ -399,11 +400,14 @@ export async function compileTwoPass(project: KtiProject, host: HTMLElement): Pr
   let passes = 1;
   let stable = false;
 
-  // PASS 2 — inject the measured page numbers into DAFTAR ISI (verify; repeat if TOC length shifted pages).
+  // PASS 2 — inject the measured page numbers into DAFTAR ISI, DAFTAR TABEL, and DAFTAR GAMBAR (repeat if front-matter length shifted).
   for (let i = 0; i < 3; i++) {
-    const next = paginate(compileDocument(project, result.toc), host);
+    const next = paginate(
+      compileDocument(project, { toc: result.toc, tables: result.tables, figures: result.figures }),
+      host,
+    );
     passes++;
-    stable = sameMap(next.toc, result.toc);
+    stable = sameMap(next.toc, result.toc) && sameFloats(next.tables, result.tables) && sameFloats(next.figures, result.figures);
     result = next;
     if (stable) break;
   }

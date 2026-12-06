@@ -251,6 +251,8 @@ export function validateProject(data: unknown): KtiProject {
   const advisorCode = typeof meta.advisorCode === 'string' && meta.advisorCode.trim() ? meta.advisorCode.trim().toUpperCase() : generateAdvisorCode();
   const advisor1Email = normEmail(typeof meta.advisor1Email === 'string' ? meta.advisor1Email : '');
   const advisor2Email = normEmail(typeof meta.advisor2Email === 'string' ? meta.advisor2Email : '');
+  const includeApprovalPage =
+    typeof meta.includeApprovalPage === 'boolean' ? meta.includeApprovalPage : meta.docKind === 'LAPORAN_HASIL';
   const rawAdv = Array.isArray(project.advisorEmails) ? project.advisorEmails.map(normEmail) : [];
   const rawStu = Array.isArray(project.studentEmails) ? project.studentEmails.map(normEmail) : [];
   const advisorEmails = Array.from(new Set([advisor1Email, advisor2Email, ...rawAdv].filter(Boolean)));
@@ -265,6 +267,7 @@ export function validateProject(data: unknown): KtiProject {
       advisorCode,
       advisor1Email,
       advisor2Email,
+      includeApprovalPage,
     },
     advisorEmails,
     studentEmails,

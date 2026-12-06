@@ -233,6 +233,211 @@ export function stripTags(html: string): string {
   return parseInert(html).textContent || '';
 }
 
+/* ------------------------------------------------------------------ */
+/* Live Word & Character Counting (ignores HTML tags & KaTeX metadata) */
+/* ------------------------------------------------------------------ */
+
+const COUNT_BLOCK_TAGS = new Set([
+  'P', 'DIV', 'LI', 'BLOCKQUOTE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
+  'TR', 'TD', 'TH', 'CAPTION', 'FIGCAPTION', 'TABLE', 'FIGURE', 'OL', 'UL',
+]);
+
+function extractPlainTextForCount(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) {
+    return node.textContent || '';
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE) return '';
+  const el = node as HTMLElement;
+  const tag = el.tagName.toUpperCase();
+  if (tag === 'SCRIPT' || tag === 'STYLE') return '';
+  if (tag === 'BR') return ' ';
+  if (
+    el.classList.contains('katex') ||
+    el.classList.contains('katex-inline') ||
+    el.classList.contains('katex-block') ||
+    el.classList.contains('katex-mathml') ||
+    el.classList.contains('eq-num')
+  ) {
+    return '';
+  }
+  let out = '';
+  for (const child of Array.from(el.childNodes)) {
+    out += extractPlainTextForCount(child);
+  }
+  return COUNT_BLOCK_TAGS.has(tag) ? ` ${out} ` : out;
+}
+
+export interface TextStats {
+  words: number;
+  chars: number;
+}
+
+export function countTextStats(text: string): TextStats {
+  const clean = text.replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+  return {
+    words: clean ? clean.split(' ').length : 0,
+    chars: clean.length,
+  };
+}
+
+export function countElementStats(el: HTMLElement): TextStats {
+  return countTextStats(extractPlainTextForCount(el));
+}
+
+export function countHtmlStats(html: string): TextStats {
+  if (!html || !html.trim()) return { words: 0, chars: 0 };
+  return countTextStats(extractPlainTextForCount(parseInert(html)));
+}
+
+/* ------------------------------------------------------------------ */
+/* Clean Paste Sanitization (PDF / web / Google Scholar)               */
+/* ------------------------------------------------------------------ */
+
+const PASTE_BLOCK_TAGS = new Set([
+  'P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI', 'BLOCKQUOTE',
+  'SECTION', 'ARTICLE', 'HEADER', 'FOOTER', 'ASIDE', 'MAIN', 'TR', 'PRE',
+  'HR', 'TABLE', 'UL', 'OL',
+]);
+
+const PASTE_INLINE_MAP: Record<string, string> = {
+  STRONG: 'strong',
+  B: 'strong',
+  EM: 'em',
+  I: 'em',
+  U: 'u',
+  SUP: 'sup',
+  SUB: 'sub',
+};
+
+export function cleanPastedPlainText(raw: string): string[] {
+  return raw
+    .replace(/\r\n?/g, '\n')
+    .split(/\n[ \t]*\n+/)
+    .map((para) =>
+      para
+        .replace(/\s*\n\s*/g, ' ')
+        .replace(/[ \t\u00a0]+/g, ' ')
+        .trim(),
+    )
+    .filter(Boolean);
+}
+
+/**
+ * Sanitizes pasted clipboard content (preferring `text/html`, falling back to `text/plain`).
+ * Strips all foreign fonts, inline styles, classes, `<span>`/`<font>` wrappers, and external attributes;
+ * keeps only clean paragraph splits plus semantic inline tags (`<strong>`, `<em>`, `<u>`, `<sup>`, `<sub>`).
+ * Collapses single hard linebreaks into spaces while preserving double linebreaks as paragraph breaks.
+ */
+export function sanitizePastedParagraphs(htmlData: string, plainData: string): string[] {
+  if (htmlData && htmlData.trim()) {
+    const body = parseInert(htmlData);
+    sanitizeRoot(body);
+
+    const paragraphs: string[] = [];
+    let current = '';
+
+    const flush = () => {
+      const cleaned = current
+        .replace(/[ \t\u00a0]+/g, ' ')
+        .replace(/^\s+|\s+$/g, '');
+      if (cleaned && stripTags(cleaned).trim()) {
+        paragraphs.push(cleaned);
+      }
+      current = '';
+    };
+
+    const serializeInline = (el: HTMLElement): string => {
+      let inner = '';
+      for (const child of Array.from(el.childNodes)) {
+        if (child.nodeType === Node.TEXT_NODE) {
+          inner += escapeHtml((child.textContent || '').replace(/\r\n?/g, '\n').replace(/\s*\n\s*/g, ' ').replace(/[ \t\u00a0]+/g, ' '));
+        } else if (child.nodeType === Node.ELEMENT_NODE) {
+          const cEl = child as HTMLElement;
+          const cTag = cEl.tagName.toUpperCase();
+          if (cTag === 'BR') {
+            inner += ' ';
+          } else {
+            const mapped = PASTE_INLINE_MAP[cTag];
+            const sub = serializeInline(cEl);
+            if (sub) inner += mapped ? `<${mapped}>${sub}</${mapped}>` : sub;
+          }
+        }
+      }
+      return inner;
+    };
+
+    const walk = (parent: Node) => {
+      const children = Array.from(parent.childNodes);
+      for (let i = 0; i < children.length; i++) {
+        const node = children[i];
+        if (node.nodeType === Node.TEXT_NODE) {
+          const raw = (node.textContent || '').replace(/\r\n?/g, '\n');
+          if (/\n[ \t]*\n/.test(raw)) {
+            const parts = raw.split(/\n[ \t]*\n+/);
+            parts.forEach((part, idx) => {
+              const collapsed = part.replace(/\s*\n\s*/g, ' ').replace(/[ \t\u00a0]+/g, ' ');
+              if (collapsed) current += escapeHtml(collapsed);
+              if (idx < parts.length - 1) flush();
+            });
+          } else {
+            const collapsed = raw.replace(/\s*\n\s*/g, ' ').replace(/[ \t\u00a0]+/g, ' ');
+            if (collapsed) current += escapeHtml(collapsed);
+          }
+          continue;
+        }
+        if (node.nodeType !== Node.ELEMENT_NODE) continue;
+        const el = node as HTMLElement;
+        const tag = el.tagName.toUpperCase();
+
+        if (tag === 'BR') {
+          // Double <br><br> starts a new paragraph; single <br> collapses into a space.
+          let nextIdx = i + 1;
+          while (
+            nextIdx < children.length &&
+            children[nextIdx].nodeType === Node.TEXT_NODE &&
+            !(children[nextIdx].textContent || '').trim()
+          ) {
+            nextIdx++;
+          }
+          const nextEl = children[nextIdx];
+          if (nextEl && nextEl.nodeType === Node.ELEMENT_NODE && (nextEl as HTMLElement).tagName.toUpperCase() === 'BR') {
+            flush();
+            i = nextIdx;
+          } else {
+            current += ' ';
+          }
+          continue;
+        }
+
+        if (PASTE_BLOCK_TAGS.has(tag)) {
+          flush();
+          walk(el);
+          flush();
+          continue;
+        }
+
+        const mapped = PASTE_INLINE_MAP[tag];
+        if (mapped) {
+          const inner = serializeInline(el);
+          if (inner && stripTags(inner).trim()) {
+            current += `<${mapped}>${inner}</${mapped}>`;
+          }
+          continue;
+        }
+
+        // Unwrap <span>, <font>, <a>, and any other non-semantic inline wrappers.
+        walk(el);
+      }
+    };
+
+    walk(body);
+    flush();
+    if (paragraphs.length > 0) return paragraphs;
+  }
+
+  return cleanPastedPlainText(plainData || '').map((p) => escapeHtml(p));
+}
+
 export function downloadText(filename: string, text: string, mime = 'application/json'): void {
   const blob = new Blob([text], { type: mime });
   const url = URL.createObjectURL(blob);

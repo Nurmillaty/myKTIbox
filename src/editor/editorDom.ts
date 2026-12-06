@@ -167,6 +167,91 @@ export function wrapRangeInMarks(editor: HTMLElement, range: Range, revId: strin
   return text;
 }
 
+/**
+ * Inserts sanitized pasted paragraphs into the contenteditable editor while preserving
+ * clean <p> structure and caret placement.
+ */
+export function insertSanitizedPaste(editor: HTMLElement, range: Range, paragraphs: string[]): void {
+  if (!paragraphs.length) return;
+
+  // Never paste inside a citation or math island.
+  const host = closestIn(editor, range.startContainer, 'cite, .katex-inline, .katex-block, figure');
+  if (host) {
+    range.setStartAfter(host);
+    range.collapse(true);
+  }
+
+  range.deleteContents();
+
+  if (paragraphs.length === 1) {
+    const nodes = htmlToNodes(paragraphs[0]);
+    if (!nodes.length) return;
+    let lastNode: Node | null = null;
+    const targetBlock = topLevelBlock(editor, range.startContainer);
+    if (!targetBlock) {
+      const p = document.createElement('p');
+      nodes.forEach((n) => {
+        p.appendChild(n);
+        lastNode = n;
+      });
+      editor.appendChild(p);
+    } else {
+      const frag = document.createDocumentFragment();
+      nodes.forEach((n) => {
+        frag.appendChild(n);
+        lastNode = n;
+      });
+      range.insertNode(frag);
+    }
+    if (lastNode) placeCaretAfter(lastNode);
+    return;
+  }
+
+  // Multi-paragraph paste
+  const block = topLevelBlock(editor, range.startContainer);
+  if (block && block.tagName === 'P') {
+    const tailRange = document.createRange();
+    tailRange.setStart(range.endContainer, range.endOffset);
+    tailRange.setEnd(block, block.childNodes.length);
+    const tailFrag = tailRange.extractContents();
+
+    const firstNodes = htmlToNodes(paragraphs[0]);
+    if (isEmptyParagraph(block)) {
+      block.innerHTML = '';
+    }
+    firstNodes.forEach((n) => block.appendChild(n));
+
+    let anchor: HTMLElement = block;
+    let lastInsertedNode: Node | null = block.lastChild;
+    for (let i = 1; i < paragraphs.length; i++) {
+      const p = document.createElement('p');
+      p.innerHTML = paragraphs[i];
+      anchor.after(p);
+      anchor = p;
+      lastInsertedNode = p.lastChild;
+    }
+
+    const tailText = (tailFrag.textContent || '').replace(/\u00a0/g, ' ').trim();
+    if (tailText || tailFrag.querySelector?.('cite, .katex-inline')) {
+      anchor.appendChild(tailFrag);
+    }
+
+    if (lastInsertedNode) {
+      placeCaretAfter(lastInsertedNode);
+    } else {
+      const r = document.createRange();
+      r.selectNodeContents(anchor);
+      r.collapse(false);
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(r);
+    }
+    return;
+  }
+
+  insertBlocks(editor, range, paragraphs.map((p) => `<p>${p}</p>`).join(''));
+}
+
 export function tableAddRow(cell: HTMLElement): void {
   const row = cell.closest('tr');
   if (!row) return;

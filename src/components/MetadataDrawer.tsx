@@ -111,6 +111,20 @@ export default function MetadataDrawer({ open, onClose }: { open: boolean; onClo
                 </button>
               ))}
             </div>
+            <label className="flex items-start gap-2.5 px-3 py-2.5 rounded-xl border border-warm bg-paper cursor-pointer select-none">
+              <input
+                type="checkbox"
+                className="mt-0.5 h-4 w-4 rounded border-warm accent-coffee cursor-pointer"
+                checked={!!m.includeApprovalPage}
+                onChange={(e) => set({ includeApprovalPage: e.target.checked })}
+              />
+              <span className="min-w-0">
+                <span className="block text-xs font-bold text-ink">Sertakan Lembar Pengesahan</span>
+                <span className="block text-[11px] text-ink-muted">
+                  Tampil sebagai halaman Romawi pertama (i) sebelum Kata Pengantar dan otomatis masuk Daftar Isi.
+                </span>
+              </span>
+            </label>
             <Field label="Judul penelitian" hint="Ditulis KAPITAL otomatis di sampul.">
               <textarea rows={3} className={inputCls} value={m.title} onChange={(e) => set({ title: e.target.value })} />
             </Field>
@@ -190,34 +204,64 @@ export default function MetadataDrawer({ open, onClose }: { open: boolean; onClo
 
           <section className="space-y-3">
             <h3 className="text-xs font-bold uppercase tracking-wider text-coffee">Pembimbing & Ucapan Terima Kasih</h3>
-            <Field label="1. Kepala Madrasah">
-              <input className={inputCls} value={m.principalName} onChange={(e) => set({ principalName: e.target.value })} />
-            </Field>
             <div className="grid sm:grid-cols-2 gap-2">
-              <Field label="2. Nama Pembimbing I">
-                <input className={inputCls} value={m.advisor1Name} onChange={(e) => set({ advisor1Name: e.target.value })} />
+              <Field label="1. Kepala Madrasah">
+                <input className={inputCls} value={m.principalName} onChange={(e) => set({ principalName: e.target.value })} />
               </Field>
-              <Field label="Email Pembimbing I">
+              <Field label="NIP / NUPTK Kepala Madrasah (opsional)">
                 <input
-                  type="email"
-                  className={inputCls}
-                  placeholder="pembimbing1@madrasah.sch.id"
-                  value={m.advisor1Email}
-                  onChange={(e) => set({ advisor1Email: e.target.value })}
+                  className={`${inputCls} font-mono text-xs`}
+                  placeholder="mis. 197805122005011002"
+                  value={m.principalNip || ''}
+                  onChange={(e) => set({ principalNip: e.target.value })}
                 />
               </Field>
             </div>
-            <div className="grid sm:grid-cols-2 gap-2">
-              <Field label="3. Nama Pembimbing II">
-                <input className={inputCls} value={m.advisor2Name} onChange={(e) => set({ advisor2Name: e.target.value })} />
-              </Field>
-              <Field label="Email Pembimbing II">
+            <div className="space-y-2 rounded-xl border border-warm/80 bg-paper p-2.5">
+              <div className="grid sm:grid-cols-2 gap-2">
+                <Field label="2. Nama Pembimbing I">
+                  <input className={inputCls} value={m.advisor1Name} onChange={(e) => set({ advisor1Name: e.target.value })} />
+                </Field>
+                <Field label="Email Pembimbing I">
+                  <input
+                    type="email"
+                    className={inputCls}
+                    placeholder="pembimbing1@madrasah.sch.id"
+                    value={m.advisor1Email}
+                    onChange={(e) => set({ advisor1Email: e.target.value })}
+                  />
+                </Field>
+              </div>
+              <Field label="NIP / NUPTK Pembimbing I (opsional)">
                 <input
-                  type="email"
-                  className={inputCls}
-                  placeholder="pembimbing2@madrasah.sch.id"
-                  value={m.advisor2Email}
-                  onChange={(e) => set({ advisor2Email: e.target.value })}
+                  className={`${inputCls} font-mono text-xs`}
+                  placeholder="mis. 198203102009011004"
+                  value={m.advisor1Nip || ''}
+                  onChange={(e) => set({ advisor1Nip: e.target.value })}
+                />
+              </Field>
+            </div>
+            <div className="space-y-2 rounded-xl border border-warm/80 bg-paper p-2.5">
+              <div className="grid sm:grid-cols-2 gap-2">
+                <Field label="3. Nama Pembimbing II">
+                  <input className={inputCls} value={m.advisor2Name} onChange={(e) => set({ advisor2Name: e.target.value })} />
+                </Field>
+                <Field label="Email Pembimbing II">
+                  <input
+                    type="email"
+                    className={inputCls}
+                    placeholder="pembimbing2@madrasah.sch.id"
+                    value={m.advisor2Email}
+                    onChange={(e) => set({ advisor2Email: e.target.value })}
+                  />
+                </Field>
+              </div>
+              <Field label="NIP / NUPTK Pembimbing II (opsional)">
+                <input
+                  className={`${inputCls} font-mono text-xs`}
+                  placeholder="mis. 198907152015032001"
+                  value={m.advisor2Nip || ''}
+                  onChange={(e) => set({ advisor2Nip: e.target.value })}
                 />
               </Field>
             </div>

@@ -20,8 +20,11 @@ export type SectionKind =
 
 export const ID = {
   cover: 'cover',
+  lembarPengesahan: 'lembar-pengesahan',
   kataPengantar: 'kata-pengantar',
   daftarIsi: 'daftar-isi',
+  daftarTabel: 'daftar-tabel',
+  daftarGambar: 'daftar-gambar',
   abstrak: 'abstrak',
   daftarPustaka: 'daftar-pustaka',
   bab: (n: number) => `bab-${n}`,

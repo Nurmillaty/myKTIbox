@@ -6,18 +6,32 @@
  *  - Tabel, Gambar (Canvas compression), Teks Arab (RTL), Transkrip P:/N:
  *  - Pembimbing mode: read-only + stabilo <mark data-rev-id> with Komentar Revisi
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { RevisionComment, SectionNode, SectionStatus } from '../types/kti';
 import { editorLabel, useProject } from '../state/ProjectContext';
 import { addAttachment, addRevision, setSectionStatus, setSectionTitle, updateSectionContent } from '../state/projectOps';
 import { formatInTextCitation, type CiteMode } from '../utils/citationEngine';
-import { blockMathHtml, dehydrate, hydrate, hydrateMathElement, nowIso, parseInert, sanitizeHtml, uid } from '../utils/html';
+import {
+  blockMathHtml,
+  countElementStats,
+  countHtmlStats,
+  dehydrate,
+  hydrate,
+  hydrateMathElement,
+  nowIso,
+  parseInert,
+  sanitizeHtml,
+  sanitizePastedParagraphs,
+  toRomanUpper,
+  uid,
+} from '../utils/html';
 import { applyNumbering, figureHtml, numberingStartFor, tableHtml } from '../utils/numbering';
-import { rootOf, sectionKind, sectionLabel } from '../utils/tree';
+import { babNumber, maxBab, rootOf, sectionKind, sectionLabel, visibleSections } from '../utils/tree';
 import {
   closestIn,
   insertBlocks,
   insertInline,
+  insertSanitizedPaste,
   removeAtTrigger,
   restoreRange,
   selectionRangeIn,
@@ -85,6 +99,7 @@ export default function SectionEditor({
   const [commentOpen, setCommentOpen] = useState(false);
   const [commentText, setCommentText] = useState('');
   const [editingTitle, setEditingTitle] = useState(false);
+  const [stats, setStats] = useState({ words: 0, chars: 0 });
 
   /* ---------------- commit / load ---------------- */
 
@@ -93,6 +108,8 @@ export default function SectionEditor({
     if (!ed) return;
     const empty = !(ed.textContent || '').trim() && !ed.querySelector('img, table, figure, .katex-inline, .katex-block, blockquote, .transcript-line');
     ed.classList.toggle('is-empty', empty);
+    const next = countElementStats(ed);
+    setStats((prev) => (prev.words === next.words && prev.chars === next.chars ? prev : next));
   };
 
   const commit = useCallback(() => {
@@ -229,8 +246,18 @@ export default function SectionEditor({
   const onPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
     if (readOnly) return;
     e.preventDefault();
-    const text = e.clipboardData.getData('text/plain');
-    if (text) document.execCommand('insertText', false, text);
+    const ed = editorRef.current;
+    if (!ed) return;
+    const htmlData = e.clipboardData.getData('text/html');
+    const plainData = e.clipboardData.getData('text/plain');
+    const paragraphs = sanitizePastedParagraphs(htmlData, plainData);
+    if (!paragraphs.length) return;
+    const range = selectionRangeIn(ed) ?? restoreRange(ed, savedRange.current);
+    insertSanitizedPaste(ed, range, paragraphs);
+    const nextRange = selectionRangeIn(ed);
+    if (nextRange) savedRange.current = nextRange.cloneRange();
+    refreshEmpty();
+    scheduleCommit();
   };
 
   const onFocus = () => {
@@ -383,6 +410,22 @@ export default function SectionEditor({
   const openRevs = project.revisions.filter((r) => r.sectionId === section.id && !r.resolved).length;
   const statuses: SectionStatus[] = canReview ? ALL_STATUSES : canEdit ? STUDENT_STATUSES : [];
   const canRename = kind === 'sub' || kind === 'chapter' || kind === 'lampiran';
+
+  const otherBabWords = useMemo(() => {
+    const visible = visibleSections(project);
+    let total = 0;
+    for (const s of visible) {
+      if (s.id === section.id) continue;
+      if (babNumber(rootOf(project.sections, s).id) !== null) {
+        total += countHtmlStats(s.contentHtml).words;
+      }
+    }
+    return total;
+  }, [project, section.id]);
+
+  const activeInBab = babNumber(root.id) !== null;
+  const totalBabWords = otherBabWords + (activeInBab ? stats.words : 0);
+  const babRangeLabel = `BAB I–${toRomanUpper(maxBab(project))}`;
 
   const tb = (label: string, content: React.ReactNode, onClick: () => void, extra = '') => (
     <IconButton label={label} onMouseDown={(e) => e.preventDefault()} onClick={onClick} className={extra}>
@@ -584,6 +627,23 @@ export default function SectionEditor({
             onFocus={onFocus}
             onBlur={() => timer.current !== undefined && commit()}
           />
+        </div>
+      </div>
+
+      {/* Live word & character counter footer */}
+      <div className="px-4 py-2 border-t border-warm bg-ivory/70 text-[11px] text-ink-muted flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <span>
+            <strong className="text-ink font-semibold">{stats.words.toLocaleString('id-ID')}</strong> Kata
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            <strong className="text-ink font-semibold">{stats.chars.toLocaleString('id-ID')}</strong> Karakter
+          </span>
+        </div>
+        <div>
+          Total naskah ({babRangeLabel}):{' '}
+          <strong className="text-ink font-semibold">{totalBabWords.toLocaleString('id-ID')} kata</strong>
         </div>
       </div>
 

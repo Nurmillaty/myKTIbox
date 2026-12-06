@@ -41,13 +41,23 @@ import {
 } from 'docx';
 import { saveAs } from 'file-saver';
 import type { KtiProject, SectionNode } from '../types/kti';
-import { buildTocEntries, collectCitedIds, type PageMap } from '../compiler/compileDocument';
+import {
+  buildTocEntries,
+  collectCitedIds,
+  extractFloatPlaceholders,
+  formatNipLabel,
+  type FloatEntry,
+  type PageMap,
+} from '../compiler/compileDocument';
 import type { CompileResult, PaginationResult } from '../compiler/paginate';
 import { compileBibliography, formatDaftarPustakaHTML } from './citationEngine';
 import { parseInert, sanitizeRoot, toTitleCase, unwrapMarks } from './html';
 import { ID, rootOf, sectionKind, visibleSections } from './tree';
 
-export type CompiledPageData = CompileResult | PaginationResult | { toc?: PageMap };
+export type CompiledPageData =
+  | CompileResult
+  | PaginationResult
+  | { toc?: PageMap; tables?: FloatEntry[]; figures?: FloatEntry[] };
 
 /* ------------------------------------------------------------------ */
 /* Page & typography constants (twips / half-points)                   */
@@ -967,7 +977,180 @@ async function buildCoverChildren(project: KtiProject): Promise<FileChild[]> {
   return out;
 }
 
-function buildKataPengantarChildren(project: KtiProject, kpSection: SectionNode): FileChild[] {
+function makeFrontHeading(title: string, pageBreakBefore: boolean): Paragraph {
+  return new Paragraph({
+    heading: HeadingLevel.HEADING_1,
+    alignment: AlignmentType.CENTER,
+    pageBreakBefore,
+    keepNext: true,
+    spacing: { before: 0, after: 480, line: LINE_1_15, lineRule: LineRuleType.AUTO },
+    indent: { firstLine: 0 },
+    children: [new TextRun({ text: title.toUpperCase(), font: FONT_BODY, size: SIZE_BODY, bold: true, color: '000000' })],
+  });
+}
+
+function buildLembarPengesahanChildren(project: KtiProject, pageBreakBefore: boolean): FileChild[] {
+  const m = project.metadata;
+  const inst = toTitleCase((m.institution || 'Madrasah Aliyah Alif Laam Miim Surabaya').toLowerCase());
+  const titleUpper = (m.title || 'JUDUL KARYA TULIS ILMIAH').toUpperCase();
+  const authors = m.authors.length ? m.authors : [{ id: 'x', name: 'Nama Siswa', nisn: 'NISN' }];
+  const adv1Nip = formatNipLabel(m.advisor1Nip);
+  const adv2Nip = formatNipLabel(m.advisor2Nip);
+  const principalNip = formatNipLabel(m.principalNip);
+  const halfWidth = Math.floor(CONTENT_WIDTH / 2);
+
+  const makeAdvisorCell = (roleLabel: string, name: string, nip: string) =>
+    new TableCell({
+      width: { size: halfWidth, type: WidthType.DXA },
+      borders: { top: BORDER_NONE, bottom: BORDER_NONE, left: BORDER_NONE, right: BORDER_NONE },
+      children: [
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { before: 0, after: 0, line: LINE_1_5, lineRule: LineRuleType.AUTO },
+          indent: { firstLine: 0 },
+          children: [new TextRun({ text: roleLabel, font: FONT_BODY, size: SIZE_BODY, color: '000000' })],
+        }),
+        new Paragraph({
+          spacing: { before: 900, after: 0, line: LINE_1_0, lineRule: LineRuleType.AUTO },
+          indent: { firstLine: 0 },
+          children: [],
+        }),
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { before: 0, after: 0, line: LINE_1_15, lineRule: LineRuleType.AUTO },
+          indent: { firstLine: 0 },
+          children: [
+            new TextRun({
+              text: name || '…',
+              font: FONT_BODY,
+              size: SIZE_BODY,
+              bold: true,
+              underline: { type: UnderlineType.SINGLE },
+              color: '000000',
+            }),
+          ],
+        }),
+        ...(nip
+          ? [
+              new Paragraph({
+                alignment: AlignmentType.CENTER,
+                spacing: { before: 0, after: 0, line: LINE_1_15, lineRule: LineRuleType.AUTO },
+                indent: { firstLine: 0 },
+                children: [new TextRun({ text: nip, font: FONT_BODY, size: SIZE_FOOTER, color: '000000' })],
+              }),
+            ]
+          : []),
+      ],
+    });
+
+  const out: FileChild[] = [
+    makeFrontHeading('LEMBAR PENGESAHAN', pageBreakBefore),
+    new Paragraph({
+      alignment: AlignmentType.JUSTIFIED,
+      spacing: { before: 0, after: 120, line: LINE_1_5, lineRule: LineRuleType.AUTO },
+      indent: { firstLine: 0 },
+      children: [
+        new TextRun({ text: 'Karya tulis ilmiah berjudul “', font: FONT_BODY, size: SIZE_BODY, color: '000000' }),
+        new TextRun({ text: titleUpper, font: FONT_BODY, size: SIZE_BODY, bold: true, color: '000000' }),
+        new TextRun({ text: '” yang disusun oleh:', font: FONT_BODY, size: SIZE_BODY, color: '000000' }),
+      ],
+    }),
+    ...authors.map(
+      (a) =>
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { before: 0, after: 0, line: LINE_1_5, lineRule: LineRuleType.AUTO },
+          indent: { firstLine: 0 },
+          children: [
+            new TextRun({
+              text: `${a.name || 'Nama Siswa'} (NISN ${a.nisn || '…'})`,
+              font: FONT_BODY,
+              size: SIZE_BODY,
+              bold: true,
+              color: '000000',
+            }),
+          ],
+        }),
+    ),
+    new Paragraph({
+      alignment: AlignmentType.JUSTIFIED,
+      spacing: { before: 120, after: 0, line: LINE_1_5, lineRule: LineRuleType.AUTO },
+      indent: { firstLine: 0 },
+      children: [
+        new TextRun({
+          text: `telah diperiksa, disetujui, dan disahkan sebagai karya tulis ilmiah pada ${inst}.`,
+          font: FONT_BODY,
+          size: SIZE_BODY,
+          color: '000000',
+        }),
+      ],
+    }),
+    new Paragraph({
+      alignment: AlignmentType.RIGHT,
+      spacing: { before: 360, after: 160, line: LINE_1_5, lineRule: LineRuleType.AUTO },
+      indent: { firstLine: 0 },
+      children: [new TextRun({ text: `${m.city || 'Surabaya'}, ${m.dateString || ''}`, font: FONT_BODY, size: SIZE_BODY, color: '000000' })],
+    }),
+    new Table({
+      width: { size: CONTENT_WIDTH, type: WidthType.DXA },
+      rows: [
+        new TableRow({
+          children: [
+            makeAdvisorCell('Pembimbing I,', m.advisor1Name, adv1Nip),
+            makeAdvisorCell('Pembimbing II,', m.advisor2Name, adv2Nip),
+          ],
+        }),
+      ],
+    }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 400, after: 0, line: LINE_1_5, lineRule: LineRuleType.AUTO },
+      indent: { firstLine: 0 },
+      children: [new TextRun({ text: 'Mengetahui,', font: FONT_BODY, size: SIZE_BODY, color: '000000' })],
+    }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 0, after: 0, line: LINE_1_5, lineRule: LineRuleType.AUTO },
+      indent: { firstLine: 0 },
+      children: [new TextRun({ text: `Kepala ${inst},`, font: FONT_BODY, size: SIZE_BODY, color: '000000' })],
+    }),
+    new Paragraph({
+      spacing: { before: 900, after: 0, line: LINE_1_0, lineRule: LineRuleType.AUTO },
+      indent: { firstLine: 0 },
+      children: [],
+    }),
+    new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 0, after: 0, line: LINE_1_15, lineRule: LineRuleType.AUTO },
+      indent: { firstLine: 0 },
+      children: [
+        new TextRun({
+          text: m.principalName || '…',
+          font: FONT_BODY,
+          size: SIZE_BODY,
+          bold: true,
+          underline: { type: UnderlineType.SINGLE },
+          color: '000000',
+        }),
+      ],
+    }),
+  ];
+
+  if (principalNip) {
+    out.push(
+      new Paragraph({
+        alignment: AlignmentType.CENTER,
+        spacing: { before: 0, after: 0, line: LINE_1_15, lineRule: LineRuleType.AUTO },
+        indent: { firstLine: 0 },
+        children: [new TextRun({ text: principalNip, font: FONT_BODY, size: SIZE_FOOTER, color: '000000' })],
+      }),
+    );
+  }
+
+  return out;
+}
+
+function buildKataPengantarChildren(project: KtiProject, kpSection: SectionNode, pageBreakBefore: boolean): FileChild[] {
   const m = project.metadata;
   const inst = toTitleCase((m.institution || 'Madrasah Aliyah Alif Laam Miim Surabaya').toLowerCase());
   const thanks = [
@@ -979,7 +1162,7 @@ function buildKataPengantarChildren(project: KtiProject, kpSection: SectionNode)
   const authors = m.authors.length ? m.authors : [{ id: 'x', name: 'Nama Siswa', nisn: '' }];
 
   const out: FileChild[] = [
-    makeChapterHeading(kpSection, false),
+    makeChapterHeading(kpSection, pageBreakBefore),
     bodyParagraph([
       new TextRun({
         text: `Puji syukur penulis panjatkan ke hadirat Allah SWT atas limpahan rahmat, taufik, dan hidayah-Nya sehingga penulis dapat menyelesaikan karya tulis ilmiah yang berjudul “${m.title || '…'}”. Shalawat serta salam semoga senantiasa tercurahkan kepada junjungan kita Nabi Muhammad SAW. Karya tulis ilmiah ini disusun untuk mengikuti ${m.competitionOrContext || '…'}.`,
@@ -1078,9 +1261,16 @@ function buildKataPengantarChildren(project: KtiProject, kpSection: SectionNode)
   return out;
 }
 
-function buildDaftarIsiChildren(project: KtiProject, diSection: SectionNode, pageMap: PageMap | null): FileChild[] {
-  const out: FileChild[] = [makeChapterHeading(diSection, true)];
-  const entries = buildTocEntries(project);
+function buildDaftarIsiChildren(
+  project: KtiProject,
+  diSection: SectionNode,
+  pageMap: PageMap | null,
+  hasTables: boolean,
+  hasFigures: boolean,
+  pageBreakBefore: boolean,
+): FileChild[] {
+  const out: FileChild[] = [makeChapterHeading(diSection, pageBreakBefore)];
+  const entries = buildTocEntries(project, { hasTables, hasFigures });
 
   if (pageMap && Object.keys(pageMap).length > 0) {
     for (const e of entries) {
@@ -1115,7 +1305,29 @@ function buildDaftarIsiChildren(project: KtiProject, diSection: SectionNode, pag
   return out;
 }
 
-function buildAbstrakChildren(abSection: SectionNode): FileChild[] {
+function buildFloatListChildren(
+  heading: string,
+  kind: 'Tabel' | 'Gambar',
+  entries: FloatEntry[],
+  pageBreakBefore: boolean,
+): FileChild[] {
+  const out: FileChild[] = [makeFrontHeading(heading, pageBreakBefore)];
+  for (const e of entries) {
+    const label = `${kind} ${e.num}${e.caption ? ` ${e.caption}` : ''}`;
+    out.push(
+      new Paragraph({
+        alignment: AlignmentType.LEFT,
+        spacing: { before: 0, after: 0, line: LINE_1_5, lineRule: LineRuleType.AUTO },
+        indent: { left: 0, firstLine: 0 },
+        tabStops: [{ type: TabStopType.RIGHT, position: CONTENT_WIDTH, leader: LeaderType.DOT }],
+        children: [new TextRun({ text: `${label}\t${e.page || '1'}`, font: FONT_BODY, size: SIZE_BODY, color: '000000' })],
+      }),
+    );
+  }
+  return out;
+}
+
+function buildAbstrakChildren(abSection: SectionNode, pageBreakBefore: boolean): FileChild[] {
   const body = parseInert(abSection.contentHtml || '');
   sanitizeRoot(body);
   unwrapMarks(body);
@@ -1125,7 +1337,7 @@ function buildAbstrakChildren(abSection: SectionNode): FileChild[] {
   const kwText = kwEl ? (kwEl.textContent || '').replace(/^\s*Kata Kunci\s*:\s*/i, '').trim() : '';
 
   return [
-    makeChapterHeading(abSection, true),
+    makeChapterHeading(abSection, pageBreakBefore),
     new Paragraph({
       alignment: AlignmentType.JUSTIFIED,
       spacing: { before: 0, after: 0, line: LINE_1_0, lineRule: LineRuleType.AUTO },
@@ -1207,14 +1419,49 @@ export async function buildProjectDocxBlob(project: KtiProject, compiledPages?: 
     children: coverChildren,
   };
 
-  // SECTION 2: FRONT_ROMAN (Kata Pengantar, Daftar Isi, Abstrak — lowercase Roman starting at 1)
+  // SECTION 2: FRONT_ROMAN (Lembar Pengesahan, Kata Pengantar, Daftar Isi, Daftar Tabel, Daftar Gambar, Abstrak — lowercase Roman starting at 1)
+  const fallbackFloats =
+    !compiledPages || !('tables' in compiledPages) || !compiledPages.tables || !compiledPages.figures
+      ? extractFloatPlaceholders(project)
+      : null;
+  const tables: FloatEntry[] = (compiledPages && 'tables' in compiledPages && compiledPages.tables) || fallbackFloats!.tables;
+  const figures: FloatEntry[] = (compiledPages && 'figures' in compiledPages && compiledPages.figures) || fallbackFloats!.figures;
+
   const frontChildren: FileChild[] = [];
+  let isFirstFrontUnit = true;
+
+  if (project.metadata.includeApprovalPage) {
+    frontChildren.push(...buildLembarPengesahanChildren(project, !isFirstFrontUnit));
+    isFirstFrontUnit = false;
+  }
+
   const kp = get(ID.kataPengantar);
-  if (kp) frontChildren.push(...buildKataPengantarChildren(project, kp));
+  if (kp) {
+    frontChildren.push(...buildKataPengantarChildren(project, kp, !isFirstFrontUnit));
+    isFirstFrontUnit = false;
+  }
+
   const di = get(ID.daftarIsi);
-  if (di) frontChildren.push(...buildDaftarIsiChildren(project, di, pageMap));
+  if (di) {
+    frontChildren.push(...buildDaftarIsiChildren(project, di, pageMap, tables.length > 0, figures.length > 0, !isFirstFrontUnit));
+    isFirstFrontUnit = false;
+  }
+
+  if (tables.length > 0) {
+    frontChildren.push(...buildFloatListChildren('DAFTAR TABEL', 'Tabel', tables, !isFirstFrontUnit));
+    isFirstFrontUnit = false;
+  }
+
+  if (figures.length > 0) {
+    frontChildren.push(...buildFloatListChildren('DAFTAR GAMBAR', 'Gambar', figures, !isFirstFrontUnit));
+    isFirstFrontUnit = false;
+  }
+
   const ab = get(ID.abstrak);
-  if (ab) frontChildren.push(...buildAbstrakChildren(ab));
+  if (ab) {
+    frontChildren.push(...buildAbstrakChildren(ab, !isFirstFrontUnit));
+    isFirstFrontUnit = false;
+  }
 
   const section2: ISectionOptions = {
     properties: {

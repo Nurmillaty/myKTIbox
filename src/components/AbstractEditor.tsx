@@ -6,7 +6,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { SectionNode } from '../types/kti';
 import { editorLabel, useProject } from '../state/ProjectContext';
 import { setSectionStatus, updateSectionContent } from '../state/projectOps';
-import { escapeHtml, parseInert } from '../utils/html';
+import { cleanPastedPlainText, escapeHtml, parseInert, sanitizePastedParagraphs, stripTags } from '../utils/html';
 import { Field, STATUS_META, StatusPill, inputCls } from './ui';
 
 function parse(html: string): { text: string; keywords: string } {
@@ -39,7 +39,29 @@ export default function AbstractEditor({ section }: { section: SectionNode }) {
   }, [text, keywords, section.id, update, resolvedRole, readOnly]);
 
   const words = text.trim() ? text.trim().split(/\s+/).length : 0;
+  const overLimit = words > 500;
   const kwCount = keywords.split(/[,;]/).filter((k) => k.trim()).length;
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (readOnly) return;
+    e.preventDefault();
+    const htmlData = e.clipboardData.getData('text/html');
+    const plainData = e.clipboardData.getData('text/plain');
+    const cleaned = htmlData && htmlData.trim()
+      ? sanitizePastedParagraphs(htmlData, plainData).map((p) => stripTags(p)).join(' ')
+      : cleanPastedPlainText(plainData).join(' ');
+    const normalized = cleaned.replace(/\s+/g, ' ').trim();
+    if (!normalized) return;
+    const ta = e.currentTarget;
+    const start = ta.selectionStart ?? text.length;
+    const end = ta.selectionEnd ?? text.length;
+    const next = `${text.slice(0, start)}${normalized}${text.slice(end)}`;
+    setText(next);
+    window.requestAnimationFrame(() => {
+      const pos = start + normalized.length;
+      ta.setSelectionRange(pos, pos);
+    });
+  };
   const statuses = canReview
     ? (['DRAF', 'MENUNGGU_REVIEW', 'REVISI', 'DISETUJUI'] as const)
     : canEdit
@@ -74,6 +96,7 @@ export default function AbstractEditor({ section }: { section: SectionNode }) {
             readOnly={readOnly}
             value={text}
             onChange={(e) => setText(e.target.value)}
+            onPaste={handlePaste}
             className={`${inputCls} font-serif text-[15px] leading-snug text-justify`}
             placeholder="Tuliskan tujuan, metode, hasil, dan kesimpulan penelitian secara ringkas…"
           />
@@ -90,7 +113,27 @@ export default function AbstractEditor({ section }: { section: SectionNode }) {
             </p>
           </div>
         </div>
-        <p className="text-[11px] text-ink-muted">Judul: {project.metadata.title}</p>
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-warm/70">
+          <p className="text-[11px] text-ink-muted truncate">Judul: {project.metadata.title}</p>
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+                overLimit
+                  ? 'bg-amber-100 text-amber-900 border-amber-300'
+                  : words > 0
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                    : 'bg-ivory text-ink-muted border-warm'
+              }`}
+            >
+              {words.toLocaleString('id-ID')} / 500 kata
+            </span>
+            {overLimit && (
+              <span className="text-[11px] text-amber-800 font-medium">
+                Melebihi 500 kata — pembimbing akan membantu meringkas saat review
+              </span>
+            )}
+          </div>
+        </div>
       </div>
     </div>
   );

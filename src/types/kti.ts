@@ -27,10 +27,14 @@ export interface ProjectMetadata {
   advisorCode: string; // Auto-generated advisor join code, e.g. "PB-4921"
   authors: StudentAuthor[];
   principalName: string; // Kepala Madrasah
+  principalNip?: string; // NIP / NUPTK Kepala Madrasah (opsional)
   advisor1Name: string; // Pembimbing I
   advisor1Email: string; // Email Pembimbing I (normalized lowercase)
+  advisor1Nip?: string; // NIP / NUPTK Pembimbing I (opsional)
   advisor2Name: string; // Pembimbing II
   advisor2Email: string; // Email Pembimbing II (normalized lowercase)
+  advisor2Nip?: string; // NIP / NUPTK Pembimbing II (opsional)
+  includeApprovalPage: boolean; // Lembar Pengesahan (default true for LAPORAN_HASIL, false for PROPOSAL)
   customAcknowledgments: string[]; // Parents, external institutions, peers
 }
 

@@ -67,6 +67,9 @@ export function syncEmailArrays(p: KtiProject, prevMeta?: ProjectMetadata): KtiP
 
 export function setMetadata(p: KtiProject, patch: Partial<ProjectMetadata>): KtiProject {
   const mergedMeta: ProjectMetadata = { ...p.metadata, ...patch };
+  if (patch.docKind && patch.docKind !== p.metadata.docKind && patch.includeApprovalPage === undefined) {
+    mergedMeta.includeApprovalPage = patch.docKind === 'LAPORAN_HASIL';
+  }
   if (patch.advisor1Email !== undefined) {
     mergedMeta.advisor1Email = normalizeEmail(patch.advisor1Email);
   }
