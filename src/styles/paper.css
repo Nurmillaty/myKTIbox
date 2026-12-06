@@ -191,6 +191,11 @@
   text-indent: 0;
 }
 .kti-doc th { font-weight: bold; text-align: center; }
+/* Pasted / legacy paragraphs inside cells & captions never inherit the 12.7mm first-line indent. */
+.kti-doc th p,
+.kti-doc td p,
+.kti-doc table caption p { text-indent: 0; margin: 0; text-align: inherit; }
+.kti-doc td ol, .kti-doc td ul, .kti-doc th ol, .kti-doc th ul { padding-left: 1.1rem; }
 .kti-doc thead { display: table-header-group; }
 
 /* ---------- Figures ---------- */

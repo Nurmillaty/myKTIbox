@@ -571,7 +571,18 @@ async function convertTable(tableEl: HTMLTableElement): Promise<FileChild[]> {
 
   const rows: TableRow[] = [];
   const allTr = Array.from(tableEl.querySelectorAll('tr'));
-  const colCount = Math.max(1, ...allTr.map((tr) => tr.children.length));
+  const spanOf = (el: Element, name: 'colspan' | 'rowspan') => {
+    const raw = (el.getAttribute(name) || '').trim();
+    return /^\d+$/.test(raw) && Number(raw) > 1 ? Number(raw) : 1;
+  };
+  const colCount = Math.max(
+    1,
+    ...allTr.map((tr) =>
+      Array.from(tr.children)
+        .filter((c) => c.tagName === 'TH' || c.tagName === 'TD')
+        .reduce((n, c) => n + spanOf(c, 'colspan'), 0),
+    ),
+  );
   const colWidth = Math.floor(CONTENT_WIDTH / colCount);
 
   for (const tr of allTr) {
@@ -581,8 +592,12 @@ async function convertTable(tableEl: HTMLTableElement): Promise<FileChild[]> {
       .map((cellEl) => {
         const isTh = cellEl.tagName === 'TH';
         const runs = nodeToRuns(cellEl, { size: SIZE_TABLE, bold: isTh });
+        const columnSpan = Math.min(spanOf(cellEl, 'colspan'), colCount);
+        const rowSpan = Math.min(spanOf(cellEl, 'rowspan'), allTr.length - allTr.indexOf(tr));
         return new TableCell({
-          width: { size: colWidth, type: WidthType.DXA },
+          width: { size: colWidth * columnSpan, type: WidthType.DXA },
+          ...(columnSpan > 1 ? { columnSpan } : {}),
+          ...(rowSpan > 1 ? { rowSpan } : {}),
           verticalAlign: VerticalAlign.TOP,
           margins: { top: 50, bottom: 50, left: 80, right: 80 },
           borders: { top: BORDER_BLACK, bottom: BORDER_BLACK, left: BORDER_BLACK, right: BORDER_BLACK },

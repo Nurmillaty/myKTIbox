@@ -252,41 +252,215 @@ export function insertSanitizedPaste(editor: HTMLElement, range: Range, paragrap
   insertBlocks(editor, range, paragraphs.map((p) => `<p>${p}</p>`).join(''));
 }
 
-export function tableAddRow(cell: HTMLElement): void {
-  const row = cell.closest('tr');
-  if (!row) return;
-  const clone = row.cloneNode(true) as HTMLTableRowElement;
-  clone.querySelectorAll('th, td').forEach((c) => {
-    const td = document.createElement('td');
-    td.innerHTML = '&nbsp;';
-    c.replaceWith(td);
-  });
-  if (row.parentElement?.tagName === 'THEAD') {
-    const table = row.closest('table')!;
-    const tbody = table.tBodies[0] || table.createTBody();
-    tbody.insertBefore(clone, tbody.firstChild);
-  } else row.after(clone);
+/* ------------------------------------------------------------------ */
+/* Table row / column editing (colspan- and rowspan-aware)             */
+/* ------------------------------------------------------------------ */
+
+interface CellPos {
+  row: number;
+  col: number;
+  rs: number;
+  cs: number;
 }
 
-export function tableAddCol(cell: HTMLElement): void {
-  const table = cell.closest('table');
-  const idx = (cell as HTMLTableCellElement).cellIndex;
-  if (!table || idx < 0) return;
-  Array.from(table.rows).forEach((r) => {
-    const ref = r.cells[idx];
-    const isHead = r.parentElement?.tagName === 'THEAD';
-    const c = document.createElement(isHead ? 'th' : 'td');
-    c.innerHTML = isHead ? 'Kolom' : '&nbsp;';
-    if (ref) ref.after(c);
-    else r.appendChild(c);
-  });
+interface TableGrid {
+  rows: HTMLTableRowElement[];
+  grid: (HTMLTableCellElement | undefined)[][];
+  pos: Map<HTMLTableCellElement, CellPos>;
+  width: number;
 }
 
-export function tableDeleteRow(cell: HTMLElement): void {
-  const row = cell.closest('tr');
+function buildGrid(table: HTMLTableElement): TableGrid {
+  const rows = Array.from(table.rows).filter((r) => r.closest('table') === table);
+  const grid: (HTMLTableCellElement | undefined)[][] = rows.map(() => []);
+  const pos = new Map<HTMLTableCellElement, CellPos>();
+  rows.forEach((tr, r) => {
+    // Row spans never cross <thead>/<tbody> boundaries.
+    let sectionEnd = r;
+    while (sectionEnd + 1 < rows.length && rows[sectionEnd + 1].parentElement === tr.parentElement) sectionEnd++;
+    let c = 0;
+    for (const cell of Array.from(tr.cells)) {
+      while (grid[r][c]) c++;
+      const cs = Math.max(1, cell.colSpan || 1);
+      const rs = Math.max(1, Math.min(cell.rowSpan || 1, sectionEnd - r + 1));
+      for (let dr = 0; dr < rs; dr++) for (let dc = 0; dc < cs; dc++) grid[r + dr][c + dc] = cell;
+      pos.set(cell, { row: r, col: c, rs, cs });
+      c += cs;
+    }
+  });
+  const width = Math.max(0, ...grid.map((g) => g.length));
+  return { rows, grid, pos, width };
+}
+
+function setSpan(cell: HTMLTableCellElement, name: 'colspan' | 'rowspan', n: number): void {
+  if (n > 1) cell.setAttribute(name, String(n));
+  else cell.removeAttribute(name);
+}
+
+function newCell(row: HTMLTableRowElement, header = row.parentElement?.tagName === 'THEAD'): HTMLTableCellElement {
+  const c = row.ownerDocument.createElement(header ? 'th' : 'td');
+  c.innerHTML = header ? 'Kolom' : '&nbsp;';
+  return c;
+}
+
+/** Inserts `cell` into `row` at the slot after logical column `col` (cells covering it from above are skipped). */
+function insertAtCol(row: HTMLTableRowElement, cell: HTMLTableCellElement, col: number, pos: Map<HTMLTableCellElement, CellPos>): void {
+  const ref = Array.from(row.cells).find((c) => c !== cell && (pos.get(c)?.col ?? Infinity) > col);
+  row.insertBefore(cell, ref ?? null);
+}
+
+export interface TableInfo {
+  bodyRows: number;
+  cols: number;
+  inBody: boolean;
+}
+
+export function tableInfo(cell: HTMLElement): TableInfo | null {
   const table = cell.closest('table');
-  if (!row || !table) return;
+  const row = cell.closest('tr');
+  if (!table || !row) return null;
+  const { width } = buildGrid(table);
   const bodyRows = Array.from(table.tBodies).reduce((n, tb) => n + tb.rows.length, 0);
-  if (row.parentElement?.tagName === 'TBODY' && bodyRows <= 1) return;
+  return { bodyRows, cols: width, inBody: row.parentElement?.tagName === 'TBODY' };
+}
+
+/** Inserts a row below the active row matching its column structure; returns a cell to place the caret in. */
+export function tableAddRow(cell: HTMLElement): HTMLTableCellElement | null {
+  const table = cell.closest('table');
+  const row = cell.closest('tr');
+  if (!table || !row) return null;
+  const { rows, grid, pos, width } = buildGrid(table);
+  const r = rows.indexOf(row);
+  if (r < 0) return null;
+  const tr = row.ownerDocument.createElement('tr');
+
+  if (row.parentElement?.tagName === 'THEAD') {
+    const tbody = table.tBodies[0] || table.createTBody();
+    for (let c = 0; c < Math.max(1, width); c++) tr.appendChild(newCell(tr, false));
+    tbody.insertBefore(tr, tbody.firstChild);
+    return tr.cells[0] ?? null;
+  }
+
+  const grown = new Set<HTMLTableCellElement>();
+  for (let c = 0; c < width; ) {
+    const slot = grid[r][c];
+    if (!slot) {
+      tr.appendChild(newCell(tr, false));
+      c++;
+      continue;
+    }
+    const p = pos.get(slot)!;
+    if (p.row + p.rs - 1 > r) {
+      // A rowspan continues past the active row: extend it over the new row instead of adding a cell.
+      if (!grown.has(slot)) {
+        setSpan(slot, 'rowspan', p.rs + 1);
+        grown.add(slot);
+      }
+    } else {
+      const td = newCell(tr, false);
+      setSpan(td, 'colspan', p.cs);
+      tr.appendChild(td);
+    }
+    c = p.col + p.cs;
+  }
+  row.after(tr);
+  return tr.cells[0] ?? null;
+}
+
+/** Removes the active row (keeps at least one body row); returns a neighbouring cell for the caret. */
+export function tableDeleteRow(cell: HTMLElement): HTMLTableCellElement | null {
+  const table = cell.closest('table');
+  const row = cell.closest('tr');
+  if (!table || !row) return null;
+  const info = tableInfo(cell);
+  if (!info || (info.inBody && info.bodyRows <= 1)) return null;
+  const { rows, grid, pos, width } = buildGrid(table);
+  const r = rows.indexOf(row);
+  if (r < 0) return null;
+  const activeCol = pos.get(cell as HTMLTableCellElement)?.col ?? 0;
+
+  const handled = new Set<HTMLTableCellElement>();
+  for (let c = 0; c < width; ) {
+    const slot = grid[r][c];
+    if (!slot) {
+      c++;
+      continue;
+    }
+    const p = pos.get(slot)!;
+    if (!handled.has(slot) && p.rs > 1) {
+      handled.add(slot);
+      setSpan(slot, 'rowspan', p.rs - 1);
+      if (p.row === r) {
+        const next = rows[r + 1];
+        if (next) insertAtCol(next, slot, p.col, pos);
+      }
+    }
+    c = p.col + p.cs;
+  }
+  const section = row.parentElement;
   row.remove();
+  if (section && section.tagName === 'THEAD' && !(section as HTMLTableSectionElement).rows.length) section.remove();
+
+  const after = buildGrid(table);
+  const target = after.grid[Math.min(r, after.rows.length - 1)]?.[activeCol] ?? after.rows[0]?.cells[0];
+  return target ?? null;
+}
+
+/** Inserts a column to the right of the active cell across <thead> and <tbody>; returns the new cell in the active row. */
+export function tableAddCol(cell: HTMLElement): HTMLTableCellElement | null {
+  const table = cell.closest('table');
+  const row = cell.closest('tr');
+  if (!table || !row) return null;
+  const { rows, grid, pos } = buildGrid(table);
+  const p0 = pos.get(cell as HTMLTableCellElement);
+  if (!p0) return null;
+  const x = p0.col + p0.cs - 1;
+  const grown = new Set<HTMLTableCellElement>();
+  let created: HTMLTableCellElement | null = null;
+
+  rows.forEach((tr, r) => {
+    const slot = grid[r][x];
+    if (slot) {
+      const p = pos.get(slot)!;
+      if (p.col + p.cs - 1 > x) {
+        // A colspan straddles the insertion point: widen it once.
+        if (!grown.has(slot)) {
+          setSpan(slot, 'colspan', p.cs + 1);
+          grown.add(slot);
+        }
+        return;
+      }
+    }
+    const c = newCell(tr);
+    if (slot && pos.get(slot)!.row === r) slot.after(c);
+    else insertAtCol(tr, c, x, pos);
+    if (tr === row) created = c;
+  });
+  return created;
+}
+
+/** Removes the active column (keeps at least one column); returns a neighbouring cell for the caret. */
+export function tableDeleteCol(cell: HTMLElement): HTMLTableCellElement | null {
+  const table = cell.closest('table');
+  const row = cell.closest('tr');
+  if (!table || !row) return null;
+  const { rows, grid, pos, width } = buildGrid(table);
+  if (width <= 1) return null;
+  const p0 = pos.get(cell as HTMLTableCellElement);
+  if (!p0) return null;
+  const x = p0.col;
+  const r0 = rows.indexOf(row);
+  const handled = new Set<HTMLTableCellElement>();
+  rows.forEach((_tr, r) => {
+    const slot = grid[r][x];
+    if (!slot || handled.has(slot)) return;
+    handled.add(slot);
+    const p = pos.get(slot)!;
+    if (p.cs > 1) setSpan(slot, 'colspan', p.cs - 1);
+    else slot.remove();
+  });
+
+  const after = buildGrid(table);
+  const g = after.grid[r0] || [];
+  return g[Math.min(x, g.length - 1)] ?? after.rows[0]?.cells[0] ?? null;
 }

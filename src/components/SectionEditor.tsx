@@ -38,9 +38,12 @@ import {
   selectionRangeIn,
   tableAddCol,
   tableAddRow,
+  tableDeleteCol,
   tableDeleteRow,
+  tableInfo,
   wrapRangeInMarks,
 } from '../editor/editorDom';
+import { sanitizePastedStructured } from '../utils/pasteSanitizer';
 import CiteActionBar from './CiteActionBar';
 import CitationPicker from './CitationPicker';
 import MathKeypad from './MathKeypad';
@@ -109,6 +112,7 @@ export default function SectionEditor({
   const [commentText, setCommentText] = useState('');
   const [editingTitle, setEditingTitle] = useState(false);
   const [stats, setStats] = useState({ words: 0, chars: 0 });
+  const [tableTick, setTableTick] = useState(0);
   const history = useEditorHistory(section.id);
 
   useEffect(() => {
@@ -373,8 +377,31 @@ export default function SectionEditor({
 
     const htmlData = e.clipboardData.getData('text/html');
     const plainData = e.clipboardData.getData('text/plain');
-    const paragraphs = sanitizePastedParagraphs(htmlData, plainData);
+    // Inside a table cell or caption, block content can't be nested: flatten to inline lines.
+    const inlineHost = range ? closestIn(ed, range.startContainer, 'td, th, caption, figcaption') : null;
+
+    const structured = inlineHost ? null : sanitizePastedStructured(htmlData);
+    if (structured) {
+      history.checkpointBeforeMutation(snapshotDom());
+      if (range && !range.collapsed) range.deleteContents();
+      insertBlocks(ed, range, structured.html);
+      const nextRange = selectionRangeIn(ed);
+      if (nextRange) savedRange.current = nextRange.cloneRange();
+      refreshEmpty();
+      commit(); // applies chapter numbering → "Tabel X.Y" captions
+      history.commitSnapshot(lastCommitted.current);
+      const parts = [
+        structured.tableCount ? `${structured.tableCount} tabel` : '',
+        structured.listCount ? `${structured.listCount} daftar` : '',
+      ].filter(Boolean);
+      toast(`Ditempel dengan struktur bersih: ${parts.join(' + ')}${structured.tableCount ? ' — klik judul tabel untuk mengubahnya' : ''}`);
+      return;
+    }
+
+    let paragraphs = sanitizePastedParagraphs(htmlData, plainData);
     if (!paragraphs.length) return;
+    if (inlineHost && paragraphs.length > 1) paragraphs = [paragraphs.join('<br>')];
+    if (!range) return;
     history.checkpointBeforeMutation(snapshotDom());
     insertSanitizedPaste(ed, range, paragraphs);
     const nextRange = selectionRangeIn(ed);
@@ -529,15 +556,52 @@ export default function SectionEditor({
     history.commitSnapshot(lastCommitted.current);
   };
 
-  const tableOp = (op: 'row' | 'col' | 'delrow') => {
-    if (!tableCell || !tableCell.isConnected) return;
+  const placeCaretInCell = (cell: HTMLElement | null) => {
+    if (!cell || !cell.isConnected) return;
+    const r = document.createRange();
+    r.selectNodeContents(cell);
+    r.collapse(true);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(r);
+    savedRange.current = r.cloneRange();
+  };
+
+  const tableOp = (op: 'addRow' | 'delRow' | 'addCol' | 'delCol' | 'delTable') => {
+    const ed = editorRef.current;
+    if (!ed || !tableCell || !tableCell.isConnected) return;
+    const table = tableCell.closest('table');
+    if (!table) return;
     history.checkpointBeforeMutation(snapshotDom());
-    if (op === 'row') tableAddRow(tableCell);
-    else if (op === 'col') tableAddCol(tableCell);
-    else tableDeleteRow(tableCell);
-    setTableCell(null);
+    let focus: HTMLElement | null = null;
+    if (op === 'addRow') focus = tableAddRow(tableCell);
+    else if (op === 'delRow') focus = tableDeleteRow(tableCell);
+    else if (op === 'addCol') focus = tableAddCol(tableCell);
+    else if (op === 'delCol') focus = tableDeleteCol(tableCell);
+    else {
+      let next = table.nextElementSibling as HTMLElement | null;
+      if (!next || next.tagName !== 'P') {
+        next = document.createElement('p');
+        next.innerHTML = '<br>';
+        table.after(next);
+      }
+      table.remove();
+      const r = document.createRange();
+      r.selectNodeContents(next);
+      r.collapse(true);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(r);
+      savedRange.current = r.cloneRange();
+    }
+    if (op !== 'delTable') placeCaretInCell(focus && focus.isConnected ? focus : tableCell.isConnected ? tableCell : null);
+    const active = selectionRangeIn(ed);
+    setTableCell(active ? closestIn(ed, active.startContainer, 'td, th') : null);
+    setTableTick((t) => t + 1);
+    refreshEmpty();
     commit();
     history.commitSnapshot(lastCommitted.current);
+    if (op === 'delTable') toast('Tabel dihapus (Ctrl+Z untuk mengurungkan)');
   };
 
   /* ---------------- stabilo (Pembimbing) ---------------- */
@@ -595,6 +659,43 @@ export default function SectionEditor({
     <IconButton label={label} onMouseDown={(e) => e.preventDefault()} onClick={onClick} className={extra}>
       {content}
     </IconButton>
+  );
+
+  const activeTable = !readOnly && tableCell && tableCell.isConnected ? tableInfo(tableCell) : null;
+  const tableBtn = (label: string, title: string, op: Parameters<typeof tableOp>[0], disabled = false, danger = false) => (
+    <button
+      type="button"
+      title={title}
+      aria-label={title}
+      disabled={disabled}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => tableOp(op)}
+      className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold whitespace-nowrap transition disabled:opacity-40 disabled:pointer-events-none ${
+        danger ? 'border-red-300 text-red-700 bg-red-50 hover:bg-red-100' : 'border-warm text-ink bg-paper hover:bg-coffee-light/60'
+      }`}
+    >
+      {label}
+    </button>
+  );
+  const tableBar = activeTable && (
+    <div
+      key={tableTick}
+      className="basis-full flex flex-wrap items-center gap-1.5 pt-2 mt-0.5 border-t border-warm/70"
+      role="toolbar"
+      aria-label="Edit baris dan kolom tabel"
+    >
+      <span className="text-[11px] font-bold text-coffee mr-1">▦ Tabel</span>
+      {tableBtn('+ Baris', 'Sisipkan baris di bawah baris aktif', 'addRow')}
+      {tableBtn('- Baris', 'Hapus baris aktif', 'delRow', activeTable.inBody && activeTable.bodyRows <= 1)}
+      <span className="w-px h-5 bg-warm mx-0.5" />
+      {tableBtn('+ Kolom', 'Sisipkan kolom di sebelah kanan kolom aktif', 'addCol')}
+      {tableBtn('- Kolom', 'Hapus kolom aktif', 'delCol', activeTable.cols <= 1)}
+      <span className="w-px h-5 bg-warm mx-0.5" />
+      {tableBtn('Hapus Tabel', 'Hapus seluruh tabel beserta judulnya', 'delTable', false, true)}
+      <span className="hidden sm:inline text-[10.5px] text-ink-muted ml-auto">
+        {activeTable.bodyRows} baris isi · {activeTable.cols} kolom
+      </span>
+    </div>
   );
 
   const modeSwitch = isDualRole && (
@@ -750,14 +851,6 @@ export default function SectionEditor({
               {tb('Cari & Ganti (Ctrl+F)', <span className="text-xs">🔍 Cari</span>, onOpenFind)}
             </>
           )}
-          {tableCell && (
-            <>
-              <span className="w-px h-6 bg-warm mx-0.5" />
-              {tb('Tambah baris', <span className="text-[11px]">+Baris</span>, () => tableOp('row'))}
-              {tb('Tambah kolom', <span className="text-[11px]">+Kolom</span>, () => tableOp('col'))}
-              {tb('Hapus baris', <span className="text-[11px]">−Baris</span>, () => tableOp('delrow'))}
-            </>
-          )}
           {selectedBlock && (
             <Button variant="danger" size="sm" onMouseDown={(e) => e.preventDefault()} onClick={deleteSelectedBlock}>
               Hapus Gambar
@@ -766,6 +859,7 @@ export default function SectionEditor({
           <span className="hidden md:inline text-[11px] text-ink-muted ml-auto">
             Ketik <kbd className="px-1.5 py-0.5 rounded bg-paper border border-warm font-mono text-ink font-semibold">@</kbd> untuk sitasi cepat
           </span>
+          {tableBar}
         </div>
       ) : isReviewMode ? (
         <div className="sticky top-0 z-10 px-4 py-2.5 bg-yellow-50 border-b border-yellow-300 text-xs text-yellow-900 flex flex-wrap items-center gap-2">
