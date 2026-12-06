@@ -45,6 +45,8 @@ import {
   buildTocEntries,
   collectCitedIds,
   extractFloatPlaceholders,
+  formatFormalName,
+  formatGreetingName,
   formatNipLabel,
   type FloatEntry,
   type PageMap,
@@ -1096,8 +1098,8 @@ function buildLembarPengesahanChildren(project: KtiProject, pageBreakBefore: boo
       rows: [
         new TableRow({
           children: [
-            makeAdvisorCell('Pembimbing I,', m.advisor1Name, adv1Nip),
-            makeAdvisorCell('Pembimbing II,', m.advisor2Name, adv2Nip),
+            makeAdvisorCell('Pembimbing I,', formatFormalName(m.advisor1Name) || '…', adv1Nip),
+            makeAdvisorCell('Pembimbing II,', formatFormalName(m.advisor2Name) || '…', adv2Nip),
           ],
         }),
       ],
@@ -1125,7 +1127,7 @@ function buildLembarPengesahanChildren(project: KtiProject, pageBreakBefore: boo
       indent: { firstLine: 0 },
       children: [
         new TextRun({
-          text: m.principalName || '…',
+          text: formatFormalName(m.principalName) || '…',
           font: FONT_BODY,
           size: SIZE_BODY,
           bold: true,
@@ -1154,9 +1156,9 @@ function buildKataPengantarChildren(project: KtiProject, kpSection: SectionNode,
   const m = project.metadata;
   const inst = toTitleCase((m.institution || 'Madrasah Aliyah Alif Laam Miim Surabaya').toLowerCase());
   const thanks = [
-    `${m.principalName || '…'}, selaku Kepala ${inst} yang telah memberikan izin dan dukungan selama penelitian berlangsung.`,
-    `${m.advisor1Name || '…'}, selaku Pembimbing I yang telah memberikan arahan, bimbingan, dan masukan dengan penuh kesabaran.`,
-    `${m.advisor2Name || '…'}, selaku Pembimbing II yang telah meluangkan waktu untuk mengoreksi dan menyempurnakan karya tulis ini.`,
+    `${formatGreetingName(m.principalHonorific, m.principalName)}, selaku Kepala ${inst} yang telah memberikan izin dan dukungan selama penelitian berlangsung.`,
+    `${formatGreetingName(m.advisor1Honorific, m.advisor1Name)}, selaku Pembimbing I yang telah memberikan arahan, bimbingan, dan masukan dengan penuh kesabaran.`,
+    `${formatGreetingName(m.advisor2Honorific, m.advisor2Name)}, selaku Pembimbing II yang telah meluangkan waktu untuk mengoreksi dan menyempurnakan karya tulis ini.`,
     ...m.customAcknowledgments.filter((t) => t.trim()).map((t) => `${t.trim().replace(/[.;]$/, '')}.`),
   ];
   const authors = m.authors.length ? m.authors : [{ id: 'x', name: 'Nama Siswa', nisn: '' }];

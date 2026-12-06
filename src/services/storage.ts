@@ -22,7 +22,7 @@ import {
   where,
   type Firestore,
 } from 'firebase/firestore';
-import type { KtiProject } from '../types/kti';
+import type { Honorific, KtiProject } from '../types/kti';
 import { db, isFirebaseConfigured } from './firebase';
 
 /* ------------------------------------------------------------------ */
@@ -260,6 +260,19 @@ export function validateProject(data: unknown): KtiProject {
     new Set([...meta.authors.map((a) => normEmail(a.email || '')), ...rawStu].filter(Boolean)),
   );
 
+  const inferHonorific = (raw: unknown, name: string, fallback: Honorific): Honorific => {
+    if (raw === 'Ustadz' || raw === 'Ustadzah' || raw === 'Bapak' || raw === 'Ibu' || raw === '') return raw;
+    const trimmed = (name || '').trim();
+    if (/^(ustadzah|ustdz\.?)\b/i.test(trimmed)) return 'Ustadzah';
+    if (/^(ustadz|ust\.?)\b/i.test(trimmed)) return 'Ustadz';
+    if (/^ibu\b/i.test(trimmed)) return 'Ibu';
+    if (/^(bapak|bpk\.?)\b/i.test(trimmed)) return 'Bapak';
+    return fallback;
+  };
+  const principalHonorific = inferHonorific(meta.principalHonorific, meta.principalName, 'Ustadz');
+  const advisor1Honorific = inferHonorific(meta.advisor1Honorific, meta.advisor1Name, 'Ustadz');
+  const advisor2Honorific = inferHonorific(meta.advisor2Honorific, meta.advisor2Name, 'Ustadzah');
+
   return {
     ...project,
     metadata: {
@@ -268,6 +281,9 @@ export function validateProject(data: unknown): KtiProject {
       advisor1Email,
       advisor2Email,
       includeApprovalPage,
+      principalHonorific,
+      advisor1Honorific,
+      advisor2Honorific,
     },
     advisorEmails,
     studentEmails,

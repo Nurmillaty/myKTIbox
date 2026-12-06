@@ -45,6 +45,21 @@ export interface TocEntry {
 const PLACEHOLDER_FRONT = 'iii';
 const PLACEHOLDER_BODY = '00';
 
+const LEADING_HONORIFIC_RE = /^(?:(?:bapak\/ibu|bapak|bpk\.?|ibu|ustadzah|ustadz|ustdz\.?|ust\.?)\s+)+/i;
+
+/** Strips any leading honorific so Lembar Pengesahan stays strictly formal (name + academic degree). */
+export function formatFormalName(name?: string): string {
+  return (name || '').trim().replace(LEADING_HONORIFIC_RE, '').trim();
+}
+
+/** Combines honorific + formal name cleanly without duplicating prefixes (used in Kata Pengantar). */
+export function formatGreetingName(honorific?: string, name?: string): string {
+  const formal = formatFormalName(name);
+  if (!formal) return '…';
+  const h = (honorific || '').trim();
+  return h ? `${h} ${formal}` : formal;
+}
+
 export function formatNipLabel(nip?: string): string {
   const clean = (nip || '').trim();
   if (!clean) return '';
@@ -164,9 +179,9 @@ function kataPengantarHtml(project: KtiProject): string {
   const m = project.metadata;
   const inst = toTitleCase((m.institution || 'Madrasah Aliyah Alif Laam Miim Surabaya').toLowerCase());
   const thanks = [
-    `${escapeHtml(m.principalName || '…')}, selaku Kepala ${escapeHtml(inst)} yang telah memberikan izin dan dukungan selama penelitian berlangsung.`,
-    `${escapeHtml(m.advisor1Name || '…')}, selaku Pembimbing I yang telah memberikan arahan, bimbingan, dan masukan dengan penuh kesabaran.`,
-    `${escapeHtml(m.advisor2Name || '…')}, selaku Pembimbing II yang telah meluangkan waktu untuk mengoreksi dan menyempurnakan karya tulis ini.`,
+    `${escapeHtml(formatGreetingName(m.principalHonorific, m.principalName))}, selaku Kepala ${escapeHtml(inst)} yang telah memberikan izin dan dukungan selama penelitian berlangsung.`,
+    `${escapeHtml(formatGreetingName(m.advisor1Honorific, m.advisor1Name))}, selaku Pembimbing I yang telah memberikan arahan, bimbingan, dan masukan dengan penuh kesabaran.`,
+    `${escapeHtml(formatGreetingName(m.advisor2Honorific, m.advisor2Name))}, selaku Pembimbing II yang telah meluangkan waktu untuk mengoreksi dan menyempurnakan karya tulis ini.`,
     ...m.customAcknowledgments.filter((t) => t.trim()).map((t) => `${escapeHtml(t.trim().replace(/[.;]$/, ''))}.`),
   ];
   const authors = m.authors.length ? m.authors : [{ id: 'x', name: 'Nama Siswa', nisn: '' }];
@@ -212,13 +227,13 @@ function lembarPengesahanHtml(project: KtiProject): string {
       <td>
         <div class="approval-role">Pembimbing I,</div>
         <div class="sig-space"></div>
-        <div class="sig-name">${escapeHtml(m.advisor1Name || '…')}</div>
+        <div class="sig-name">${escapeHtml(formatFormalName(m.advisor1Name) || '…')}</div>
         ${adv1Nip ? `<div class="approval-nip">${escapeHtml(adv1Nip)}</div>` : ''}
       </td>
       <td>
         <div class="approval-role">Pembimbing II,</div>
         <div class="sig-space"></div>
-        <div class="sig-name">${escapeHtml(m.advisor2Name || '…')}</div>
+        <div class="sig-name">${escapeHtml(formatFormalName(m.advisor2Name) || '…')}</div>
         ${adv2Nip ? `<div class="approval-nip">${escapeHtml(adv2Nip)}</div>` : ''}
       </td>
     </tr>
@@ -228,7 +243,7 @@ function lembarPengesahanHtml(project: KtiProject): string {
   <div class="approval-role">Mengetahui,</div>
   <div class="approval-role">Kepala ${escapeHtml(inst)},</div>
   <div class="sig-space"></div>
-  <div class="sig-name">${escapeHtml(m.principalName || '…')}</div>
+  <div class="sig-name">${escapeHtml(formatFormalName(m.principalName) || '…')}</div>
   ${principalNip ? `<div class="approval-nip">${escapeHtml(principalNip)}</div>` : ''}
 </div>`;
 }

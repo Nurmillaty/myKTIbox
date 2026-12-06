@@ -2,7 +2,7 @@
  * "Identitas Penelitian" drawer — populates ProjectMetadata (live, autosaved)
  * and syncs normalized advisor/student email arrays for Firestore queries.
  */
-import type { ProjectMetadata, StudentAuthor } from '../types/kti';
+import type { Honorific, ProjectMetadata, StudentAuthor } from '../types/kti';
 import { useProject } from '../state/ProjectContext';
 import { setMetadata } from '../state/projectOps';
 import { DEFAULT_INSTITUTION, randomAdvisorCode, randomGroupCode } from '../data/defaultProject';
@@ -10,6 +10,14 @@ import { copyText, formatIndonesianDate, uid } from '../utils/html';
 import { Button, Drawer, Field, inputCls, useToast } from './ui';
 
 const MAX_THANKS = 7;
+
+const HONORIFIC_OPTIONS: { value: Honorific; label: string }[] = [
+  { value: 'Ustadz', label: 'Ustadz' },
+  { value: 'Ustadzah', label: 'Ustadzah' },
+  { value: 'Bapak', label: 'Bapak' },
+  { value: 'Ibu', label: 'Ibu' },
+  { value: '', label: 'Tanpa' },
+];
 
 export default function MetadataDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { project, update, resolvedRole } = useProject();
@@ -204,10 +212,33 @@ export default function MetadataDrawer({ open, onClose }: { open: boolean; onClo
 
           <section className="space-y-3">
             <h3 className="text-xs font-bold uppercase tracking-wider text-coffee">Pembimbing & Ucapan Terima Kasih</h3>
-            <div className="grid sm:grid-cols-2 gap-2">
-              <Field label="1. Kepala Madrasah">
-                <input className={inputCls} value={m.principalName} onChange={(e) => set({ principalName: e.target.value })} />
-              </Field>
+            <p className="text-[11px] text-ink-muted -mt-1">
+              Sapaan tampil di Kata Pengantar; Lembar Pengesahan hanya memakai nama & gelar formal.
+            </p>
+            <div className="space-y-2 rounded-xl border border-warm/80 bg-paper p-2.5">
+              <div className="grid grid-cols-[6.5rem_1fr] gap-2">
+                <Field label="Sapaan">
+                  <select
+                    className={inputCls}
+                    value={m.principalHonorific ?? 'Ustadz'}
+                    onChange={(e) => set({ principalHonorific: e.target.value as Honorific })}
+                  >
+                    {HONORIFIC_OPTIONS.map((o) => (
+                      <option key={o.value || 'none'} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="1. Kepala Madrasah (Nama & Gelar)">
+                  <input
+                    className={inputCls}
+                    placeholder="Nur Millaty Abadiah, M.Si"
+                    value={m.principalName}
+                    onChange={(e) => set({ principalName: e.target.value })}
+                  />
+                </Field>
+              </div>
               <Field label="NIP / NUPTK Kepala Madrasah (opsional)">
                 <input
                   className={`${inputCls} font-mono text-xs`}
@@ -218,10 +249,30 @@ export default function MetadataDrawer({ open, onClose }: { open: boolean; onClo
               </Field>
             </div>
             <div className="space-y-2 rounded-xl border border-warm/80 bg-paper p-2.5">
-              <div className="grid sm:grid-cols-2 gap-2">
-                <Field label="2. Nama Pembimbing I">
-                  <input className={inputCls} value={m.advisor1Name} onChange={(e) => set({ advisor1Name: e.target.value })} />
+              <div className="grid grid-cols-[6.5rem_1fr] gap-2">
+                <Field label="Sapaan">
+                  <select
+                    className={inputCls}
+                    value={m.advisor1Honorific ?? 'Ustadz'}
+                    onChange={(e) => set({ advisor1Honorific: e.target.value as Honorific })}
+                  >
+                    {HONORIFIC_OPTIONS.map((o) => (
+                      <option key={o.value || 'none'} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
                 </Field>
+                <Field label="2. Pembimbing I (Nama & Gelar)">
+                  <input
+                    className={inputCls}
+                    placeholder="Nur Millaty Abadiah, M.Si"
+                    value={m.advisor1Name}
+                    onChange={(e) => set({ advisor1Name: e.target.value })}
+                  />
+                </Field>
+              </div>
+              <div className="grid sm:grid-cols-2 gap-2">
                 <Field label="Email Pembimbing I">
                   <input
                     type="email"
@@ -231,21 +282,41 @@ export default function MetadataDrawer({ open, onClose }: { open: boolean; onClo
                     onChange={(e) => set({ advisor1Email: e.target.value })}
                   />
                 </Field>
+                <Field label="NIP / NUPTK (opsional)">
+                  <input
+                    className={`${inputCls} font-mono text-xs`}
+                    placeholder="mis. 198203102009011004"
+                    value={m.advisor1Nip || ''}
+                    onChange={(e) => set({ advisor1Nip: e.target.value })}
+                  />
+                </Field>
               </div>
-              <Field label="NIP / NUPTK Pembimbing I (opsional)">
-                <input
-                  className={`${inputCls} font-mono text-xs`}
-                  placeholder="mis. 198203102009011004"
-                  value={m.advisor1Nip || ''}
-                  onChange={(e) => set({ advisor1Nip: e.target.value })}
-                />
-              </Field>
             </div>
             <div className="space-y-2 rounded-xl border border-warm/80 bg-paper p-2.5">
-              <div className="grid sm:grid-cols-2 gap-2">
-                <Field label="3. Nama Pembimbing II">
-                  <input className={inputCls} value={m.advisor2Name} onChange={(e) => set({ advisor2Name: e.target.value })} />
+              <div className="grid grid-cols-[6.5rem_1fr] gap-2">
+                <Field label="Sapaan">
+                  <select
+                    className={inputCls}
+                    value={m.advisor2Honorific ?? 'Ustadzah'}
+                    onChange={(e) => set({ advisor2Honorific: e.target.value as Honorific })}
+                  >
+                    {HONORIFIC_OPTIONS.map((o) => (
+                      <option key={o.value || 'none'} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
                 </Field>
+                <Field label="3. Pembimbing II (Nama & Gelar)">
+                  <input
+                    className={inputCls}
+                    placeholder="Nur Millaty Abadiah, M.Si"
+                    value={m.advisor2Name}
+                    onChange={(e) => set({ advisor2Name: e.target.value })}
+                  />
+                </Field>
+              </div>
+              <div className="grid sm:grid-cols-2 gap-2">
                 <Field label="Email Pembimbing II">
                   <input
                     type="email"
@@ -255,15 +326,15 @@ export default function MetadataDrawer({ open, onClose }: { open: boolean; onClo
                     onChange={(e) => set({ advisor2Email: e.target.value })}
                   />
                 </Field>
+                <Field label="NIP / NUPTK (opsional)">
+                  <input
+                    className={`${inputCls} font-mono text-xs`}
+                    placeholder="mis. 198907152015032001"
+                    value={m.advisor2Nip || ''}
+                    onChange={(e) => set({ advisor2Nip: e.target.value })}
+                  />
+                </Field>
               </div>
-              <Field label="NIP / NUPTK Pembimbing II (opsional)">
-                <input
-                  className={`${inputCls} font-mono text-xs`}
-                  placeholder="mis. 198907152015032001"
-                  value={m.advisor2Nip || ''}
-                  onChange={(e) => set({ advisor2Nip: e.target.value })}
-                />
-              </Field>
             </div>
             {m.customAcknowledgments.map((t, i) => (
               <Field key={i} label={`${i + 4}. Ucapan tambahan`}>

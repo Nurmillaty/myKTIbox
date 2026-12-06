@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ProjectProvider, useProject, type AccountPreset } from './state/ProjectContext';
+import { ProjectProvider, editorLabel, useProject, type AccountPreset } from './state/ProjectContext';
 import { ToastProvider, Button, Field, inputCls, useToast, Modal } from './components/ui';
 import AuthGate from './components/AuthGate';
 import GroupSwitcherDrawer from './components/GroupSwitcherDrawer';
@@ -11,11 +11,13 @@ import AutoSectionView from './components/AutoSectionView';
 import MetadataDrawer from './components/MetadataDrawer';
 import LibraryDrawer from './components/LibraryDrawer';
 import RevisionDrawer from './components/RevisionDrawer';
+import ImportDocxModal, { type DocxImportPlan } from './components/ImportDocxModal';
 import PreviewPane, { A4Page } from './components/PreviewPane';
 import { compileTwoPass, type CompileResult, type CompiledPage } from './compiler/paginate';
 import { getStorageAdapter } from './services/storage';
-import { pruneAttachments } from './state/projectOps';
+import { applyDocxImport, pruneAttachments, type DocxApplyEntry } from './state/projectOps';
 import { exportProjectToDocx } from './utils/exportDocx';
+import { parseDocxForKti, type DocxImportResult } from './utils/importDocx';
 import { downloadText } from './utils/html';
 import { isAutoSection, sectionKind, visibleSections } from './utils/tree';
 
@@ -55,6 +57,7 @@ function Studio() {
     joinWithCode,
     createNewProject,
     replaceProject,
+    update,
     epoch,
   } = useProject();
   const toast = useToast();
@@ -93,6 +96,10 @@ function Studio() {
   projectRef.current = project;
   const compileSeq = useRef(0);
   const importRef = useRef<HTMLInputElement>(null);
+  const docxImportRef = useRef<HTMLInputElement>(null);
+  const [docxImportResult, setDocxImportResult] = useState<DocxImportResult | null>(null);
+  const [parsingDocx, setParsingDocx] = useState(false);
+  const [importNonce, setImportNonce] = useState(0);
 
   const visible = visibleSections(project);
   const section = visible.find((s) => s.id === selectedId) || visible.find((s) => s.id === 'bab-1') || visible[0];
@@ -281,6 +288,47 @@ function Studio() {
     }
   };
 
+  const handleDocxFileSelect = async (file?: File) => {
+    if (!file) return;
+    setParsingDocx(true);
+    try {
+      await flushEditor();
+      const parsed = await parseDocxForKti(file, projectRef.current);
+      if (parsed.items.length === 0 && !parsed.unmatchedHtml) {
+        toast('Berkas .docx tidak memiliki konten teks atau tabel yang dapat diimpor.');
+        return;
+      }
+      setDocxImportResult(parsed);
+    } catch (e) {
+      console.error(e);
+      toast(`Gagal membaca .docx: ${(e as Error).message}`);
+    } finally {
+      setParsingDocx(false);
+      if (docxImportRef.current) docxImportRef.current.value = '';
+    }
+  };
+
+  const handleApplyDocxImport = (plan: DocxImportPlan) => {
+    const entries: DocxApplyEntry[] = plan.items.map((it) => ({
+      sectionId: it.sectionId,
+      html: it.html,
+      mode: it.mode,
+    }));
+    if (plan.unmatchedTargetId && docxImportResult?.unmatchedHtml) {
+      entries.push({
+        sectionId: plan.unmatchedTargetId,
+        html: docxImportResult.unmatchedHtml,
+        mode: plan.unmatchedMode,
+      });
+    }
+    if (!entries.length) return;
+    update((p) => applyDocxImport(p, entries, plan.attachments, editorLabel(resolvedRole)));
+    setImportNonce((n) => n + 1);
+    setDocxImportResult(null);
+    setSelectedId(entries[0].sectionId);
+    toast(`Berhasil mengimpor ${entries.length} bagian dari .docx`);
+  };
+
   const newProject = async (samples: boolean) => {
     setCreatingProject(true);
     try {
@@ -311,7 +359,7 @@ function Studio() {
   const editorArea = () => {
     if (!section) return null;
     const kind = sectionKind(section);
-    if (kind === 'abstrak') return <AbstractEditor key={`${section.id}-${epoch}-${role}-${activeEmail}`} section={section} />;
+    if (kind === 'abstrak') return <AbstractEditor key={`${section.id}-${epoch}-${role}-${activeEmail}-${importNonce}`} section={section} />;
     if (isAutoSection(section))
       return (
         <AutoSectionView
@@ -532,6 +580,9 @@ function Studio() {
                     ['Gabung dengan Kode…', () => { setJoinErr(null); setJoinOpen(true); }],
                     ['Cetak / Simpan PDF', print],
                     ['Simpan .docx (Word)', exportDocx],
+                    ...(resolvedRole.canEditContent
+                      ? [[parsingDocx ? '⏳ Membaca .docx…' : 'Impor dari .docx', () => docxImportRef.current?.click()] as [string, () => void]]
+                      : []),
                     ['Ekspor proyek (.json)', exportJson],
                     ['Impor proyek (.json)', () => importRef.current?.click()],
                     ['Proyek baru…', () => setNewOpen(true)],
@@ -552,6 +603,13 @@ function Studio() {
                 </div>
               )}
               <input ref={importRef} type="file" accept="application/json,.json" className="hidden" onChange={(e) => importJson(e.target.files?.[0])} />
+              <input
+                ref={docxImportRef}
+                type="file"
+                accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                className="hidden"
+                onChange={(e) => handleDocxFileSelect(e.target.files?.[0])}
+              />
             </div>
           </div>
         </div>
@@ -723,6 +781,12 @@ function Studio() {
       <MetadataDrawer open={metaOpen} onClose={() => setMetaOpen(false)} />
       <LibraryDrawer open={libOpen} onClose={() => setLibOpen(false)} />
       <RevisionDrawer open={revOpen} onClose={() => setRevOpen(false)} focusId={revFocus} onGoTo={goToRevision} />
+      <ImportDocxModal
+        open={Boolean(docxImportResult)}
+        result={docxImportResult}
+        onClose={() => setDocxImportResult(null)}
+        onApply={handleApplyDocxImport}
+      />
 
       <Modal
         open={joinOpen}

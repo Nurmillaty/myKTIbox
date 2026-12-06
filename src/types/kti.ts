@@ -8,6 +8,8 @@ export type SectionStatus =
   | 'REVISI'
   | 'DISETUJUI';
 
+export type Honorific = 'Ustadz' | 'Ustadzah' | 'Bapak' | 'Ibu' | '';
+
 export interface StudentAuthor {
   id: string;
   name: string;
@@ -26,12 +28,15 @@ export interface ProjectMetadata {
   groupCode: string; // 6-char join code for group collaboration
   advisorCode: string; // Auto-generated advisor join code, e.g. "PB-4921"
   authors: StudentAuthor[];
-  principalName: string; // Kepala Madrasah
+  principalHonorific?: Honorific; // Sapaan Kepala Madrasah di Kata Pengantar
+  principalName: string; // Kepala Madrasah (nama & gelar formal)
   principalNip?: string; // NIP / NUPTK Kepala Madrasah (opsional)
-  advisor1Name: string; // Pembimbing I
+  advisor1Honorific?: Honorific; // Sapaan Pembimbing I di Kata Pengantar
+  advisor1Name: string; // Pembimbing I (nama & gelar formal)
   advisor1Email: string; // Email Pembimbing I (normalized lowercase)
   advisor1Nip?: string; // NIP / NUPTK Pembimbing I (opsional)
-  advisor2Name: string; // Pembimbing II
+  advisor2Honorific?: Honorific; // Sapaan Pembimbing II di Kata Pengantar
+  advisor2Name: string; // Pembimbing II (nama & gelar formal)
   advisor2Email: string; // Email Pembimbing II (normalized lowercase)
   advisor2Nip?: string; // NIP / NUPTK Pembimbing II (opsional)
   includeApprovalPage: boolean; // Lembar Pengesahan (default true for LAPORAN_HASIL, false for PROPOSAL)

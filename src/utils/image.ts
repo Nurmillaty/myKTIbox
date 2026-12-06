@@ -27,12 +27,19 @@ function loadImage(file: File): Promise<HTMLImageElement> {
   });
 }
 
-export async function compressImage(file: File, maxWidth = MAX_WIDTH, quality = JPEG_QUALITY): Promise<CompressedImage> {
-  if (!file.type.startsWith('image/')) throw new Error('Pilih berkas gambar (JPG/PNG/WebP).');
-  const img = await loadImage(file);
-  const scale = Math.min(1, maxWidth / img.naturalWidth);
-  const width = Math.max(1, Math.round(img.naturalWidth * scale));
-  const height = Math.max(1, Math.round(img.naturalHeight * scale));
+function loadImageFromSrc(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Berkas bukan gambar yang dapat dibaca.'));
+    img.src = src;
+  });
+}
+
+function renderCompressedCanvas(img: HTMLImageElement, maxWidth: number, quality: number): CompressedImage {
+  const scale = Math.min(1, maxWidth / (img.naturalWidth || maxWidth));
+  const width = Math.max(1, Math.round((img.naturalWidth || maxWidth) * scale));
+  const height = Math.max(1, Math.round((img.naturalHeight || maxWidth) * scale));
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
@@ -46,4 +53,19 @@ export async function compressImage(file: File, maxWidth = MAX_WIDTH, quality = 
   const dataUrl = canvas.toDataURL('image/jpeg', quality);
   const bytes = Math.round(((dataUrl.length - 'data:image/jpeg;base64,'.length) * 3) / 4);
   return { dataUrl, width, height, bytes };
+}
+
+export async function compressImage(file: File, maxWidth = MAX_WIDTH, quality = JPEG_QUALITY): Promise<CompressedImage> {
+  if (!file.type.startsWith('image/')) throw new Error('Pilih berkas gambar (JPG/PNG/WebP).');
+  const img = await loadImage(file);
+  return renderCompressedCanvas(img, maxWidth, quality);
+}
+
+export async function compressImageDataUrl(
+  dataUrl: string,
+  maxWidth = MAX_WIDTH,
+  quality = JPEG_QUALITY,
+): Promise<CompressedImage> {
+  const img = await loadImageFromSrc(dataUrl);
+  return renderCompressedCanvas(img, maxWidth, quality);
 }

@@ -11,9 +11,9 @@ import type {
   ZoteroSyncConfig,
 } from '../types/kti';
 import { mergeReferences, type MergeResult } from '../utils/citationEngine';
-import { nowIso, parseInert, unwrapMarks } from '../utils/html';
+import { escapeHtml, nowIso, parseInert, stripTags, unwrapMarks } from '../utils/html';
 import { normalizeNumbering } from '../utils/numbering';
-import { addSubsection, descendantsOf, moveSubsection, removeSubsection } from '../utils/tree';
+import { addSubsection, descendantsOf, ID, moveSubsection, removeSubsection } from '../utils/tree';
 
 export function normalizeEmail(email?: string): string {
   return (email || '').trim().toLowerCase();
@@ -145,6 +145,72 @@ export function setZoteroConfig(p: KtiProject, cfg: ZoteroSyncConfig): KtiProjec
 
 export function addAttachment(p: KtiProject, att: CompressedAttachment): KtiProject {
   return { ...p, attachments: { ...p.attachments, [att.id]: att } };
+}
+
+export interface DocxApplyEntry {
+  sectionId: string;
+  html: string;
+  mode: 'replace' | 'append';
+}
+
+/** Applies imported .docx sections and attachments to a project, then normalizes table/figure numbering. */
+export function applyDocxImport(
+  p: KtiProject,
+  entries: DocxApplyEntry[],
+  attachments: Record<string, CompressedAttachment>,
+  editor?: string,
+): KtiProject {
+  if (!entries.length) return p;
+  const bySection = new Map<string, DocxApplyEntry[]>();
+  for (const entry of entries) {
+    const list = bySection.get(entry.sectionId) ?? [];
+    list.push(entry);
+    bySection.set(entry.sectionId, list);
+  }
+
+  const mergeAbstrakHtml = (existingHtml: string, incomingHtml: string, mode: 'replace' | 'append'): string => {
+    const extract = (h: string) => {
+      const b = parseInert(h || '');
+      const tEl = b.querySelector('.abstrak-text');
+      const kEl = b.querySelector('.kata-kunci');
+      const text = (tEl ? tEl.textContent : stripTags(h)).replace(/\s+/g, ' ').trim();
+      const kw = (kEl?.textContent || '').replace(/^\s*Kata Kunci\s*:\s*/i, '').trim();
+      return { text, kw };
+    };
+    const inc = extract(incomingHtml);
+    if (mode === 'replace' || !existingHtml.trim()) {
+      return `<p class="abstrak-text">${escapeHtml(inc.text)}</p><p class="kata-kunci"><strong>Kata Kunci:</strong> ${escapeHtml(inc.kw)}</p>`;
+    }
+    const cur = extract(existingHtml);
+    const mergedText = [cur.text, inc.text].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
+    const mergedKw = inc.kw || cur.kw;
+    return `<p class="abstrak-text">${escapeHtml(mergedText)}</p><p class="kata-kunci"><strong>Kata Kunci:</strong> ${escapeHtml(mergedKw)}</p>`;
+  };
+
+  const now = nowIso();
+  const sections = p.sections.map((s) => {
+    const list = bySection.get(s.id);
+    if (!list || !list.length) return s;
+    let html = s.contentHtml || '';
+    for (const item of list) {
+      if (s.id === ID.abstrak) {
+        html = mergeAbstrakHtml(html, item.html, item.mode);
+      } else if (item.mode === 'replace' || !html.trim()) {
+        html = item.html;
+      } else {
+        html = `${html}${item.html}`;
+      }
+    }
+    return {
+      ...s,
+      contentHtml: html,
+      updatedAt: now,
+      lastEditedBy: editor ?? s.lastEditedBy,
+    };
+  });
+
+  const mergedAttachments = { ...p.attachments, ...attachments };
+  return normalizeNumbering(pruneAttachments({ ...p, sections, attachments: mergedAttachments }));
 }
 
 /** Removes attachments no longer referenced by any section (run on load / export). */
