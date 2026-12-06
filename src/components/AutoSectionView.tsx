@@ -2,11 +2,12 @@
  * Read-only view for automatically generated sections (Sampul, Kata Pengantar,
  * Daftar Isi, Daftar Pustaka) shown in the editor column.
  */
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import type { SectionNode } from '../types/kti';
 import { useProject } from '../state/ProjectContext';
 import { autoSectionPreviewHtml, collectCitedIds, type PageMap } from '../compiler/compileDocument';
 import { sectionKind } from '../utils/tree';
+import { highlightMatchInElement, type FindHighlightTarget } from '../utils/findReplace';
 import { Button } from './ui';
 
 const INFO: Record<string, { zone: string; text: string }> = {
@@ -28,21 +29,33 @@ const INFO: Record<string, { zone: string; text: string }> = {
 export default function AutoSectionView({
   section,
   pageMap,
+  findTarget,
   onEditMetadata,
   onOpenLibrary,
   onOpenPreview,
 }: {
   section: SectionNode;
   pageMap: PageMap | null;
+  findTarget?: FindHighlightTarget | null;
   onEditMetadata: () => void;
   onOpenLibrary: () => void;
   onOpenPreview: () => void;
 }) {
   const { project } = useProject();
+  const contentRef = useRef<HTMLDivElement>(null);
   const html = useMemo(() => autoSectionPreviewHtml(project, section, pageMap), [project, section, pageMap]);
   const kind = sectionKind(section);
   const info = INFO[section.id];
   const cited = kind === 'daftar-pustaka' ? collectCitedIds(project).size : 0;
+
+  useEffect(() => {
+    if (!findTarget || findTarget.sectionId !== section.id) return;
+    const t = window.setTimeout(() => {
+      if (!contentRef.current) return;
+      highlightMatchInElement(contentRef.current, findTarget.query, findTarget.matchIndex, findTarget.options);
+    }, 60);
+    return () => window.clearTimeout(t);
+  }, [findTarget, section.id]);
 
   return (
     <div className="bg-paper rounded-2xl border border-warm shadow-sm overflow-hidden">
@@ -80,7 +93,7 @@ export default function AutoSectionView({
         </div>
       </div>
       <div className="p-4 sm:p-8 bg-white overflow-x-auto">
-        <div className="kti-doc mx-auto" style={{ width: '140mm' }} dangerouslySetInnerHTML={{ __html: html }} />
+        <div ref={contentRef} className="kti-doc mx-auto" style={{ width: '140mm' }} dangerouslySetInnerHTML={{ __html: html }} />
       </div>
     </div>
   );

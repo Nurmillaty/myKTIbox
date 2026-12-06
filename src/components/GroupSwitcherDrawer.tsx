@@ -92,6 +92,8 @@ export default function GroupSwitcherDrawer({
     setRefreshing(true);
     try {
       await refreshProjects();
+    } catch (err) {
+      toast(`Gagal memuat ulang daftar kelompok: ${(err as Error)?.message || String(err)}`);
     } finally {
       setRefreshing(false);
     }

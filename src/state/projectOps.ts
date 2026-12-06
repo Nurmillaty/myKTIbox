@@ -228,10 +228,6 @@ export function setRevisionResolved(p: KtiProject, id: string, resolved: boolean
   return { ...p, revisions: p.revisions.map((r) => (r.id === id ? { ...r, resolved } : r)) };
 }
 
-export function updateRevisionComment(p: KtiProject, id: string, comment: string): KtiProject {
-  return { ...p, revisions: p.revisions.map((r) => (r.id === id ? { ...r, comment } : r)) };
-}
-
 /** Deletes a comment card and unwraps its <mark data-rev-id> from the section HTML. */
 export function deleteRevision(p: KtiProject, id: string): KtiProject {
   const rev = p.revisions.find((r) => r.id === id);

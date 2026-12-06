@@ -16,6 +16,7 @@ import {
   getDoc,
   getDocs,
   limit,
+  onSnapshot,
   query,
   setDoc,
   updateDoc,
@@ -193,13 +194,82 @@ export function joinByCode(email: string, code: string, project: KtiProject): Jo
   };
 }
 
+export const FIRESTORE_WARN_BYTES = 850 * 1024;
+export const FIRESTORE_MAX_BYTES = 980 * 1024;
+
+export interface SaveProjectResult {
+  byteSize: number;
+  sizeKb: number;
+  /** Non-null when serialized payload is between 850 KB and 980 KB. */
+  sizeWarning: string | null;
+}
+
+export interface SnapshotMeta {
+  hasPendingWrites: boolean;
+  fromCache: boolean;
+}
+
+/** Computes exact serialized UTF-8 byte length of a JSON-serializable payload. */
+export function computePayloadByteSize(payload: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(payload)).length;
+}
+
+function formatSizeKb(bytes: number): number {
+  return Math.ceil(bytes / 1024);
+}
+
+function buildSizeWarning(byteSize: number): string | null {
+  if (byteSize < FIRESTORE_WARN_BYTES) return null;
+  const sizeKb = formatSizeKb(byteSize);
+  return `Ukuran dokumen proyek mencapai ${sizeKb} KB (mendekati batas 1 MB Firestore). Kompres atau hapus gambar berukuran besar di bagian Lampiran.`;
+}
+
+export class FirestoreDocumentSizeError extends Error {
+  readonly byteSize: number;
+  readonly sizeKb: number;
+
+  constructor(byteSize: number) {
+    const sizeKb = formatSizeKb(byteSize);
+    super(
+      `Penyimpanan ke cloud diblokir: ukuran dokumen ${sizeKb} KB melebihi batas aman 980 KB (batas maksimal Firestore 1 MB). Kompres atau hapus gambar berukuran besar di bagian Lampiran terlebih dahulu.`,
+    );
+    this.name = 'FirestoreDocumentSizeError';
+    this.byteSize = byteSize;
+    this.sizeKb = sizeKb;
+  }
+}
+
+function formatFirestoreError(action: string, err: unknown): Error {
+  if (err instanceof FirestoreDocumentSizeError || err instanceof StorageQuotaError) {
+    return err;
+  }
+  const code = (err as { code?: string } | null)?.code;
+  if (code === 'permission-denied') {
+    return new Error(`${action}: akses ditolak. Pastikan akun Anda terdaftar pada proyek ini.`);
+  }
+  if (code === 'unavailable' || code === 'deadline-exceeded') {
+    return new Error(`${action}: koneksi ke server cloud terganggu. Periksa jaringan internet Anda lalu coba lagi.`);
+  }
+  if (code === 'resource-exhausted') {
+    return new Error(`${action}: kuota atau batas ukuran dokumen Cloud Firestore terlampaui.`);
+  }
+  const msg = (err as Error | null)?.message || String(err);
+  return new Error(`${action}: ${msg}`);
+}
+
 export interface StorageAdapter {
   /** Loads a project by id, or the most recently opened project when id is omitted. */
   getProject(id?: string): Promise<KtiProject | null>;
-  /** Persists the whole project document (last-write-wins, merge-safe). */
-  saveProject(project: KtiProject): Promise<void>;
+  /** Persists the whole project document (last-write-wins, merge-safe) with size telemetry. */
+  saveProject(project: KtiProject): Promise<SaveProjectResult>;
   /** Permanently deletes a project document by id (Koordinator KTI only). */
   deleteProject(id: string): Promise<void>;
+  /** Subscribes to real-time updates for a single project document. */
+  subscribeProject(
+    id: string,
+    onData: (project: KtiProject, meta: SnapshotMeta) => void,
+    onError: (err: Error) => void,
+  ): () => void;
   /** Serializes a project to a portable, pretty-printed JSON string (backup / transfer). */
   exportProjectJson(project: KtiProject): Promise<string>;
   /** Validates + imports a JSON backup, persists it, and returns the parsed project. */
@@ -350,9 +420,11 @@ export class LocalStorageAdapter implements StorageAdapter {
     }
   }
 
-  async saveProject(project: KtiProject): Promise<void> {
+  async saveProject(project: KtiProject): Promise<SaveProjectResult> {
+    const serialized = JSON.stringify(project);
+    const byteSize = new TextEncoder().encode(serialized).length;
     try {
-      this.store.setItem(PREFIX + project.id, JSON.stringify(project));
+      this.store.setItem(PREFIX + project.id, serialized);
       this.store.setItem(ACTIVE_KEY, project.id);
     } catch (err) {
       if (err instanceof DOMException && (err.name === 'QuotaExceededError' || err.code === 22)) {
@@ -360,6 +432,15 @@ export class LocalStorageAdapter implements StorageAdapter {
       }
       throw err;
     }
+    return {
+      byteSize,
+      sizeKb: formatSizeKb(byteSize),
+      sizeWarning: buildSizeWarning(byteSize),
+    };
+  }
+
+  subscribeProject(): () => void {
+    return () => {};
   }
 
   async deleteProject(id: string): Promise<void> {
@@ -502,9 +583,9 @@ export class FirestoreAdapter implements StorageAdapter {
 
     const targetId = id ?? window.localStorage.getItem(ACTIVE_KEY);
     if (!targetId) return null;
-    const snap = await getDoc(doc(this.firestore, PROJECTS_COL, targetId));
-    if (!snap.exists()) return null;
     try {
+      const snap = await getDoc(doc(this.firestore, PROJECTS_COL, targetId));
+      if (!snap.exists()) return null;
       const project = validateProject({ id: snap.id, ...snap.data() });
       try {
         window.localStorage.setItem(ACTIVE_KEY, project.id);
@@ -513,23 +594,40 @@ export class FirestoreAdapter implements StorageAdapter {
       }
       return project;
     } catch (err) {
-      console.warn('[firestore] Dokumen proyek tidak valid:', err);
-      return null;
+      console.warn('[firestore] Gagal memuat dokumen proyek:', err);
+      throw formatFirestoreError('Gagal memuat dokumen proyek dari Cloud Firestore', err);
     }
   }
 
-  async saveProject(project: KtiProject): Promise<void> {
+  async saveProject(project: KtiProject): Promise<SaveProjectResult> {
     const clean = cleanForFirestore(project);
-    await setDoc(doc(this.firestore, PROJECTS_COL, project.id), clean, { merge: true });
+    const byteSize = computePayloadByteSize(clean);
+    if (byteSize > FIRESTORE_MAX_BYTES) {
+      throw new FirestoreDocumentSizeError(byteSize);
+    }
+    try {
+      await setDoc(doc(this.firestore, PROJECTS_COL, project.id), clean, { merge: true });
+    } catch (err) {
+      throw formatFirestoreError('Gagal menyimpan proyek ke Cloud Firestore', err);
+    }
     try {
       window.localStorage.setItem(ACTIVE_KEY, project.id);
     } catch {
       // Ignore localStorage quota errors when saving active id
     }
+    return {
+      byteSize,
+      sizeKb: formatSizeKb(byteSize),
+      sizeWarning: buildSizeWarning(byteSize),
+    };
   }
 
   async deleteProject(id: string): Promise<void> {
-    await deleteDoc(doc(this.firestore, PROJECTS_COL, id));
+    try {
+      await deleteDoc(doc(this.firestore, PROJECTS_COL, id));
+    } catch (err) {
+      throw formatFirestoreError('Gagal menghapus proyek di Cloud Firestore', err);
+    }
     try {
       if (window.localStorage.getItem(ACTIVE_KEY) === id) {
         window.localStorage.removeItem(ACTIVE_KEY);
@@ -537,6 +635,33 @@ export class FirestoreAdapter implements StorageAdapter {
     } catch {
       // ignore
     }
+  }
+
+  subscribeProject(
+    id: string,
+    onData: (project: KtiProject, meta: SnapshotMeta) => void,
+    onError: (err: Error) => void,
+  ): () => void {
+    const ref = doc(this.firestore, PROJECTS_COL, id);
+    return onSnapshot(
+      ref,
+      (snap) => {
+        if (!snap.exists()) return;
+        try {
+          const validated = validateProject({ id: snap.id, ...snap.data() });
+          onData(validated, {
+            hasPendingWrites: snap.metadata.hasPendingWrites,
+            fromCache: snap.metadata.fromCache,
+          });
+        } catch (err) {
+          console.warn('[firestore] Snapshot proyek tidak valid:', err);
+        }
+      },
+      (err) => {
+        console.error('[firestore] Kesalahan langganan realtime proyek:', err);
+        onError(formatFirestoreError('Sinkronisasi realtime Cloud Firestore terganggu', err));
+      },
+    );
   }
 
   async listProjectsForUser(email: string, coordinatorEmails?: string[]): Promise<KtiProject[]> {
@@ -558,16 +683,20 @@ export class FirestoreAdapter implements StorageAdapter {
       }
     };
 
-    if (coord) {
-      const snap = await getDocs(colRef);
-      ingest(snap.docs);
-    } else {
-      const [advSnap, stuSnap] = await Promise.all([
-        getDocs(query(colRef, where('advisorEmails', 'array-contains', norm))),
-        getDocs(query(colRef, where('studentEmails', 'array-contains', norm))),
-      ]);
-      ingest(advSnap.docs);
-      ingest(stuSnap.docs);
+    try {
+      if (coord) {
+        const snap = await getDocs(colRef);
+        ingest(snap.docs);
+      } else {
+        const [advSnap, stuSnap] = await Promise.all([
+          getDocs(query(colRef, where('advisorEmails', 'array-contains', norm))),
+          getDocs(query(colRef, where('studentEmails', 'array-contains', norm))),
+        ]);
+        ingest(advSnap.docs);
+        ingest(stuSnap.docs);
+      }
+    } catch (err) {
+      throw formatFirestoreError('Gagal memuat daftar proyek dari Cloud Firestore', err);
     }
 
     return Array.from(byId.values()).sort((a, b) =>
@@ -585,47 +714,54 @@ export class FirestoreAdapter implements StorageAdapter {
       return { ok: false, error: 'Masukkan Kode Kelompok atau Kode Pembimbing.' };
     }
 
-    const colRef = collection(this.firestore, PROJECTS_COL);
-    const [groupSnap, advisorSnap] = await Promise.all([
-      getDocs(query(colRef, where('metadata.groupCode', '==', cleanCode), limit(1))),
-      getDocs(query(colRef, where('metadata.advisorCode', '==', cleanCode), limit(1))),
-    ]);
+    try {
+      const colRef = collection(this.firestore, PROJECTS_COL);
+      const [groupSnap, advisorSnap] = await Promise.all([
+        getDocs(query(colRef, where('metadata.groupCode', '==', cleanCode), limit(1))),
+        getDocs(query(colRef, where('metadata.advisorCode', '==', cleanCode), limit(1))),
+      ]);
 
-    const matchedDoc = groupSnap.docs[0] ?? advisorSnap.docs[0];
-    if (!matchedDoc) {
+      const matchedDoc = groupSnap.docs[0] ?? advisorSnap.docs[0];
+      if (!matchedDoc) {
+        return {
+          ok: false,
+          error: 'Kode tidak ditemukan. Periksa kembali Kode Kelompok atau Kode Pembimbing dari tim/madrasah Anda.',
+        };
+      }
+
+      const project = validateProject({ id: matchedDoc.id, ...matchedDoc.data() });
+      const res = joinByCode(norm, cleanCode, project);
+      if (!res.ok || !res.project) return res;
+
+      const projRef = doc(this.firestore, PROJECTS_COL, project.id);
+      if (res.role === 'SISWA') {
+        await updateDoc(projRef, {
+          studentEmails: res.project.studentEmails,
+          _lastJoinCode: cleanCode,
+        });
+      } else {
+        const patch: Record<string, unknown> = {
+          advisorEmails: res.project.advisorEmails,
+          _lastJoinCode: cleanCode,
+        };
+        if (res.project.metadata.advisor2Email !== project.metadata.advisor2Email) {
+          patch['metadata.advisor2Email'] = res.project.metadata.advisor2Email;
+        }
+        await updateDoc(projRef, patch);
+      }
+
+      try {
+        window.localStorage.setItem(ACTIVE_KEY, res.project.id);
+      } catch {
+        // ignore
+      }
+      return res;
+    } catch (err) {
       return {
         ok: false,
-        error: 'Kode tidak ditemukan. Periksa kembali Kode Kelompok atau Kode Pembimbing dari tim/madrasah Anda.',
+        error: formatFirestoreError('Gagal memverifikasi kode proyek', err).message,
       };
     }
-
-    const project = validateProject({ id: matchedDoc.id, ...matchedDoc.data() });
-    const res = joinByCode(norm, cleanCode, project);
-    if (!res.ok || !res.project) return res;
-
-    const projRef = doc(this.firestore, PROJECTS_COL, project.id);
-    if (res.role === 'SISWA') {
-      await updateDoc(projRef, {
-        studentEmails: res.project.studentEmails,
-        _lastJoinCode: cleanCode,
-      });
-    } else {
-      const patch: Record<string, unknown> = {
-        advisorEmails: res.project.advisorEmails,
-        _lastJoinCode: cleanCode,
-      };
-      if (res.project.metadata.advisor2Email !== project.metadata.advisor2Email) {
-        patch['metadata.advisor2Email'] = res.project.metadata.advisor2Email;
-      }
-      await updateDoc(projRef, patch);
-    }
-
-    try {
-      window.localStorage.setItem(ACTIVE_KEY, res.project.id);
-    } catch {
-      // ignore
-    }
-    return res;
   }
 
   async exportProjectJson(project: KtiProject): Promise<string> {
@@ -656,9 +792,4 @@ export function getStorageAdapter(): StorageAdapter {
     adapter = isFirebaseConfigured && db ? new FirestoreAdapter(db) : new LocalStorageAdapter();
   }
   return adapter;
-}
-
-/** Allows tests or a future auth flow to swap the backend at runtime. */
-export function setStorageAdapter(next: StorageAdapter): void {
-  adapter = next;
 }

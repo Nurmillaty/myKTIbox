@@ -115,15 +115,23 @@ export function FigureDialog({
         <label className="flex flex-col items-center justify-center gap-2 border-2 border-dashed border-warm rounded-2xl p-5 bg-ivory cursor-pointer hover:border-coffee">
           <span className="text-sm font-semibold text-coffee">{busy ? 'Mengompres…' : 'Pilih / ambil foto'}</span>
           <span className="text-[11px] text-ink-muted">JPG, PNG, atau WebP</span>
-          <input type="file" accept="image/*" className="hidden" onChange={(e) => onFile(e.target.files?.[0])} />
+          <input
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => {
+              onFile(e.target.files?.[0]);
+              e.target.value = '';
+            }}
+          />
         </label>
         {err && <p className="text-xs text-red-700 font-semibold">{err}</p>}
         {img && (
           <div className="space-y-1.5">
             <img src={img.dataUrl} alt="Pratinjau" className="max-h-56 mx-auto rounded-lg border border-warm" />
-            <p className={`text-[11px] text-center ${img.bytes > 150 * 1024 ? 'text-amber-700 font-semibold' : 'text-ink-muted'}`}>
-              {img.width}×{img.height}px · {(img.bytes / 1024).toFixed(0)} KB
-              {img.bytes > 150 * 1024 ? ' — melebihi 150 KB, pertimbangkan memotong gambar agar penyimpanan tidak penuh.' : ''}
+            <p className={`text-[11px] text-center ${img.bytes > 100 * 1024 ? 'text-amber-700 font-semibold' : 'text-ink-muted'}`}>
+              {img.width}×{img.height}px · {Math.max(1, Math.round(img.bytes / 1024))} KB
+              {img.bytes > 100 * 1024 ? ' — melebihi 100 KB, pertimbangkan memotong gambar agar penyimpanan tidak penuh.' : ''}
             </p>
           </div>
         )}

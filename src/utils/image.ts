@@ -1,5 +1,6 @@
 /**
- * Client-side image compression: max 800px wide, JPEG quality 0.75 (Canvas).
+ * Client-side image compression: max 720px wide, JPEG quality 0.68 (Canvas).
+ * Transparent/non-JPEG inputs are composited onto white before JPEG encoding.
  */
 export interface CompressedImage {
   dataUrl: string;
@@ -8,8 +9,8 @@ export interface CompressedImage {
   bytes: number;
 }
 
-export const MAX_WIDTH = 800;
-export const JPEG_QUALITY = 0.75;
+export const MAX_WIDTH = 720;
+export const JPEG_QUALITY = 0.68;
 
 function loadImage(file: File): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -48,6 +49,7 @@ function renderCompressedCanvas(img: HTMLImageElement, maxWidth: number, quality
   // JPEG has no alpha: paint white first so transparent PNGs don't turn black.
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, width, height);
+  ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(img, 0, 0, width, height);
   const dataUrl = canvas.toDataURL('image/jpeg', quality);

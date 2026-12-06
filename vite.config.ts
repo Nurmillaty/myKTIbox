@@ -5,8 +5,18 @@ export default defineConfig({
   plugins: [react()],
   server: { port: 5173, host: true },
   build: {
+    chunkSizeWarningLimit: 700,
     rollupOptions: {
-      output: { manualChunks: { katex: ['katex'], react: ['react', 'react-dom'] } },
+      output: {
+        manualChunks: {
+          react: ['react', 'react-dom'],
+          katex: ['katex'],
+          'firebase-auth': ['firebase/app', 'firebase/auth'],
+          'firebase-firestore': ['firebase/firestore'],
+          docx: ['docx', 'file-saver'],
+          mammoth: ['mammoth'],
+        },
+      },
     },
   },
 });

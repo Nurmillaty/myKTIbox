@@ -13,6 +13,7 @@ import { createDefaultProject } from '../data/defaultProject';
 import { auth, isFirebaseConfigured, signInWithGoogle, signOutUser } from '../services/firebase';
 import {
   COORDINATOR_EMAILS,
+  FirestoreDocumentSizeError,
   getStorageAdapter,
   joinByCode,
   normEmail,
@@ -59,6 +60,17 @@ export interface SessionCtx {
   replaceProject: (p: KtiProject) => void;
   saveState: SaveState;
   saveError: string | null;
+  /** Non-destructive Indonesian warning when serialized payload is in [850 KB, 980 KB]. */
+  saveWarning: string | null;
+  /** Last known serialized project size in KB (from save attempt). */
+  docSizeKb: number | null;
+  /** Non-destructive Indonesian notice when Firestore real-time sync encounters an error. */
+  syncNotice: string | null;
+  dismissSyncNotice: () => void;
+  /** Reports local typing/edit activity on a section to protect it from mid-keystroke remote overwrites. */
+  notifyLocalKeystroke: (sectionId: string) => void;
+  /** Reports which section editor currently has focus (null on blur). */
+  setActiveEditingSection: (sectionId: string | null) => void;
   role: Role;
   resolvedRole: ResolvedUserRole;
   activeEmail: string;
@@ -79,13 +91,13 @@ const PRESET_KEY = 'myktibox:simPreset';
 const CUSTOM_EMAIL_KEY = 'myktibox:simCustomEmail';
 const ACTIVE_PROJECT_KEY = 'myktibox:activeProjectId';
 const AUTOSAVE_DEBOUNCE_MS = 1200;
+const TYPING_GUARD_MS = 2000;
 
 const VALID_PRESETS: AccountPreset[] = ['KOORDINATOR', 'PEMBIMBING_1', 'PEMBIMBING_2', 'SISWA', 'UNREGISTERED', 'CUSTOM'];
 
 function loadInitialPreset(): AccountPreset {
   const saved = localStorage.getItem(PRESET_KEY) as AccountPreset | null;
   if (saved && VALID_PRESETS.includes(saved)) return saved;
-  if (localStorage.getItem('myktibox:role') === 'PEMBIMBING') return 'PEMBIMBING_1';
   return 'SISWA';
 }
 
@@ -141,6 +153,9 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
 
   const [saveState, setSaveState] = useState<SaveState>('idle');
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveWarning, setSaveWarning] = useState<string | null>(null);
+  const [docSizeKb, setDocSizeKb] = useState<number | null>(null);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [epoch, setEpoch] = useState(0);
 
   // Demo-mode-only account simulator state
@@ -154,6 +169,88 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
   const projectRef = useRef(project);
   projectRef.current = project;
 
+  // Same-section concurrent edit protection state
+  const lastLocalKeystrokeRef = useRef<number>(0);
+  const editingSectionIdRef = useRef<string | null>(null);
+  const lastTypedSectionIdRef = useRef<string | null>(null);
+  const pendingRemoteSectionRef = useRef<{
+    projectId: string;
+    sectionId: string;
+    section: KtiProject['sections'][number];
+  } | null>(null);
+  const pendingFlushTimerRef = useRef<number | undefined>(undefined);
+
+  const dismissSyncNotice = useCallback(() => {
+    setSyncNotice(null);
+  }, []);
+
+  const schedulePendingRemoteFlush = useCallback(() => {
+    if (pendingFlushTimerRef.current !== undefined) {
+      window.clearTimeout(pendingFlushTimerRef.current);
+      pendingFlushTimerRef.current = undefined;
+    }
+    if (!pendingRemoteSectionRef.current) return;
+
+    const elapsed = Date.now() - lastLocalKeystrokeRef.current;
+    const waitMs = Math.max(50, TYPING_GUARD_MS - elapsed);
+
+    pendingFlushTimerRef.current = window.setTimeout(() => {
+      pendingFlushTimerRef.current = undefined;
+      const queued = pendingRemoteSectionRef.current;
+      if (!queued) return;
+
+      // Still within active typing guard window — reschedule.
+      if (Date.now() - lastLocalKeystrokeRef.current < TYPING_GUARD_MS) {
+        schedulePendingRemoteFlush();
+        return;
+      }
+
+      // Do not clobber freshly typed local edits that have not flushed to Firestore yet.
+      if (dirtyRef.current) {
+        pendingFlushTimerRef.current = window.setTimeout(() => {
+          pendingFlushTimerRef.current = undefined;
+          schedulePendingRemoteFlush();
+        }, 800);
+        return;
+      }
+
+      pendingRemoteSectionRef.current = null;
+
+      setProject((prev) => {
+        if (!prev || prev.id !== queued.projectId) return prev;
+        const localSec = prev.sections.find((s) => s.id === queued.sectionId);
+        if (!localSec) return prev;
+        if (localSec.contentHtml === queued.section.contentHtml) return prev;
+        // Preserve freshly saved local edit if its timestamp is strictly newer than the buffered remote update.
+        if (localSec.updatedAt && queued.section.updatedAt && localSec.updatedAt > queued.section.updatedAt) {
+          return prev;
+        }
+        const merged = normalizeNumbering({
+          ...prev,
+          sections: prev.sections.map((s) => (s.id === queued.sectionId ? queued.section : s)),
+        });
+        setProjects((list) => list.map((item) => (item.id === merged.id ? merged : item)));
+        return merged;
+      });
+    }, waitMs);
+  }, []);
+
+  const notifyLocalKeystroke = useCallback(
+    (sectionId: string) => {
+      lastLocalKeystrokeRef.current = Date.now();
+      editingSectionIdRef.current = sectionId;
+      lastTypedSectionIdRef.current = sectionId;
+      if (pendingRemoteSectionRef.current?.sectionId === sectionId) {
+        schedulePendingRemoteFlush();
+      }
+    },
+    [schedulePendingRemoteFlush],
+  );
+
+  const setActiveEditingSection = useCallback((sectionId: string | null) => {
+    editingSectionIdRef.current = sectionId;
+  }, []);
+
   // Load projects for a given cloud user email.
   const loadCloudProjects = useCallback(
     async (email: string) => {
@@ -165,16 +262,24 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
         const normalized = list.map((p) => normalizeNumbering(pruneAttachments(p)));
         setProjects(normalized);
         setSaveError(null);
+        setSaveWarning(null);
+        setSyncNotice(null);
+        setDocSizeKb(null);
 
         const chosen = pickActiveProject(normalized);
         dirtyRef.current = false;
+        pendingRemoteSectionRef.current = null;
         setProject(chosen);
         if (chosen) {
           setEpoch((e) => e + 1);
         }
       } catch (err) {
         console.error('[ProjectContext] Gagal memuat daftar proyek:', err);
-        setSaveError(`Gagal memuat proyek dari cloud: ${(err as Error)?.message || String(err)}`);
+        setSaveError(
+          err instanceof Error
+            ? err.message
+            : `Gagal memuat proyek dari cloud: ${String(err)}`,
+        );
       } finally {
         setLoadingProjects(false);
       }
@@ -188,41 +293,145 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       let cancelled = false;
       setAuthState('demo');
       setLoadingProjects(true);
-      Promise.all([adapter.getProject(), adapter.listProjectsForUser('')]).then(([p, all]) => {
-        if (cancelled) return;
-        const normalizedAll = all.map((item) => normalizeNumbering(pruneAttachments(item)));
-        const initial = p
-          ? normalizeNumbering(pruneAttachments(p))
-          : normalizedAll[0] ?? createDefaultProject(true);
-        const merged = [initial, ...normalizedAll.filter((item) => item.id !== initial.id)];
-        dirtyRef.current = !p && normalizedAll.length === 0;
-        setProjects(merged);
-        setProject(initial);
-        setLoadingProjects(false);
-      });
+      Promise.all([adapter.getProject(), adapter.listProjectsForUser('')])
+        .then(([p, all]) => {
+          if (cancelled) return;
+          const normalizedAll = all.map((item) => normalizeNumbering(pruneAttachments(item)));
+          const initial = p
+            ? normalizeNumbering(pruneAttachments(p))
+            : normalizedAll[0] ?? createDefaultProject(true);
+          const merged = [initial, ...normalizedAll.filter((item) => item.id !== initial.id)];
+          dirtyRef.current = !p && normalizedAll.length === 0;
+          setProjects(merged);
+          setProject(initial);
+          setLoadingProjects(false);
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return;
+          console.error('[ProjectContext] Gagal memuat proyek lokal:', err);
+          const fallback = normalizeNumbering(createDefaultProject(true));
+          dirtyRef.current = false;
+          setProjects([fallback]);
+          setProject(fallback);
+          setSaveError(`Gagal membaca penyimpanan lokal: ${(err as Error)?.message || String(err)}`);
+          setLoadingProjects(false);
+        });
       return () => {
         cancelled = true;
       };
     }
 
-    const unsub = onAuthStateChanged(auth, (user) => {
-      if (!user) {
-        setAuthUser(null);
-        setAuthState('signed_out');
-        setProjects([]);
-        dirtyRef.current = false;
-        setProject(null);
+    const unsub = onAuthStateChanged(
+      auth,
+      (user) => {
+        if (!user) {
+          setAuthUser(null);
+          setAuthState('signed_out');
+          setProjects([]);
+          dirtyRef.current = false;
+          pendingRemoteSectionRef.current = null;
+          setProject(null);
+          setSaveWarning(null);
+          setSyncNotice(null);
+          setDocSizeKb(null);
+          setLoadingProjects(false);
+          return;
+        }
+        const info = toAuthUserInfo(user);
+        setAuthUser(info);
+        setAuthError(null);
+        setAuthState('signed_in');
+        void loadCloudProjects(info.email);
+      },
+      (err) => {
+        console.error('[ProjectContext] Kesalahan autentikasi Firebase:', err);
+        setAuthError(`Gagal memverifikasi status masuk Google: ${err?.message || String(err)}`);
         setLoadingProjects(false);
-        return;
-      }
-      const info = toAuthUserInfo(user);
-      setAuthUser(info);
-      setAuthError(null);
-      setAuthState('signed_in');
-      void loadCloudProjects(info.email);
-    });
+      },
+    );
     return unsub;
   }, [isCloudMode, adapter, loadCloudProjects]);
+
+  // Real-time Firestore subscription for active project with same-section concurrent edit protection.
+  const activeProjectId = project?.id ?? null;
+  useEffect(() => {
+    if (!isCloudMode || authState !== 'signed_in' || !activeProjectId) return;
+
+    pendingRemoteSectionRef.current = null;
+    if (pendingFlushTimerRef.current !== undefined) {
+      window.clearTimeout(pendingFlushTimerRef.current);
+      pendingFlushTimerRef.current = undefined;
+    }
+
+    const unsub = adapter.subscribeProject(
+      activeProjectId,
+      (remoteRaw, meta) => {
+        // Ignore echoes of our own unacknowledged local writes.
+        if (meta.hasPendingWrites) return;
+
+        setSyncNotice(null);
+        const remote = normalizeNumbering(pruneAttachments(remoteRaw));
+
+        const now = Date.now();
+        const isActivelyTyping = now - lastLocalKeystrokeRef.current < TYPING_GUARD_MS;
+        const protectedSectionId = editingSectionIdRef.current ?? lastTypedSectionIdRef.current;
+
+        setProject((prev) => {
+          if (!prev || prev.id !== remote.id) return prev;
+
+          const shouldProtectSection = Boolean(
+            protectedSectionId &&
+              (isActivelyTyping || dirtyRef.current) &&
+              prev.sections.some((s) => s.id === protectedSectionId),
+          );
+
+          if (!shouldProtectSection) {
+            setProjects((list) => list.map((item) => (item.id === remote.id ? remote : item)));
+            return remote;
+          }
+
+          const localProtected = prev.sections.find((s) => s.id === protectedSectionId)!;
+          const remoteProtected = remote.sections.find((s) => s.id === protectedSectionId);
+
+          // Apply remote updates to all OTHER sections, metadata, bibliography, and revisions immediately.
+          // Merge attachments so unsaved local attachments in the protected section are not dropped.
+          const mergedSections = remote.sections.map((s) =>
+            s.id === protectedSectionId ? localProtected : s,
+          );
+          const mergedAttachments = { ...remote.attachments, ...prev.attachments };
+          const merged = normalizeNumbering({
+            ...remote,
+            sections: mergedSections,
+            attachments: mergedAttachments,
+          });
+
+          // Buffer remote contentHtml for the active section until typing pauses (>= 2000ms).
+          if (remoteProtected && remoteProtected.contentHtml !== localProtected.contentHtml) {
+            pendingRemoteSectionRef.current = {
+              projectId: remote.id,
+              sectionId: protectedSectionId!,
+              section: remoteProtected,
+            };
+            schedulePendingRemoteFlush();
+          }
+
+          setProjects((list) => list.map((item) => (item.id === merged.id ? merged : item)));
+          return merged;
+        });
+      },
+      (err) => {
+        setSyncNotice(err.message);
+      },
+    );
+
+    return () => {
+      unsub();
+      if (pendingFlushTimerRef.current !== undefined) {
+        window.clearTimeout(pendingFlushTimerRef.current);
+        pendingFlushTimerRef.current = undefined;
+      }
+    };
+  }, [isCloudMode, authState, activeProjectId, adapter, schedulePendingRemoteFlush]);
 
   // Debounced autosave (1200ms) through StorageAdapter whenever `dirtyRef` is true.
   useEffect(() => {
@@ -231,22 +440,35 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     const t = window.setTimeout(() => {
       adapter
         .saveProject(project)
-        .then(() => {
+        .then((res) => {
           dirtyRef.current = false;
           setSaveState('saved');
           setSaveError(null);
+          setSaveWarning(res.sizeWarning);
+          setDocSizeKb(res.sizeKb);
+          if (pendingRemoteSectionRef.current) {
+            schedulePendingRemoteFlush();
+          }
         })
         .catch((err: unknown) => {
           setSaveState('error');
-          setSaveError(
-            err instanceof StorageQuotaError
-              ? err.message
-              : `Gagal menyimpan: ${String((err as Error)?.message || err)}`,
-          );
+          if (err instanceof FirestoreDocumentSizeError) {
+            setSaveWarning(null);
+            setDocSizeKb(err.sizeKb);
+            setSaveError(err.message);
+          } else if (err instanceof StorageQuotaError) {
+            setSaveError(err.message);
+          } else {
+            setSaveError(
+              err instanceof Error
+                ? err.message
+                : `Gagal menyimpan: ${String(err)}`,
+            );
+          }
         });
     }, AUTOSAVE_DEBOUNCE_MS);
     return () => window.clearTimeout(t);
-  }, [project, adapter]);
+  }, [project, adapter, schedulePendingRemoteFlush]);
 
   const signIn = useCallback(async () => {
     setAuthError(null);
@@ -261,7 +483,12 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(async () => {
     setAuthError(null);
-    await signOutUser();
+    try {
+      await signOutUser();
+    } catch (err) {
+      const msg = (err as Error)?.message || 'Gagal keluar dari akun Google.';
+      setAuthError(msg);
+    }
   }, []);
 
   const refreshProjects = useCallback(async () => {
@@ -275,9 +502,13 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       const target = projects.find((p) => p.id === projectId);
       if (!target) return;
       dirtyRef.current = false;
+      pendingRemoteSectionRef.current = null;
       setProject(target);
       setSaveState('idle');
       setSaveError(null);
+      setSaveWarning(null);
+      setSyncNotice(null);
+      setDocSizeKb(null);
       setEpoch((e) => e + 1);
       try {
         localStorage.setItem(ACTIVE_PROJECT_KEY, target.id);
@@ -293,6 +524,15 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     setProject((prev) => {
       if (!prev) return prev;
       const next = fn(prev);
+      // Detect local section content edit as a belt-and-suspenders guard alongside notifyLocalKeystroke.
+      for (const nextSec of next.sections) {
+        const prevSec = prev.sections.find((s) => s.id === nextSec.id);
+        if (prevSec && prevSec.contentHtml !== nextSec.contentHtml) {
+          lastLocalKeystrokeRef.current = Date.now();
+          lastTypedSectionIdRef.current = nextSec.id;
+          break;
+        }
+      }
       setProjects((list) => list.map((item) => (item.id === next.id ? next : item)));
       return next;
     });
@@ -345,11 +585,16 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
         }
       }
       fresh = normalizeNumbering(pruneAttachments(fresh));
-      await adapter.saveProject(fresh);
+      const res = await adapter.saveProject(fresh);
       dirtyRef.current = false;
+      pendingRemoteSectionRef.current = null;
       setProject(fresh);
       setProjects((list) => [fresh, ...list.filter((item) => item.id !== fresh.id)]);
       setSaveState('saved');
+      setSaveError(null);
+      setSaveWarning(res.sizeWarning);
+      setDocSizeKb(res.sizeKb);
+      setSyncNotice(null);
       setEpoch((e) => e + 1);
       return fresh;
     },
@@ -364,9 +609,13 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       if (projectRef.current?.id === projectId) {
         const nextActive = nextList[0] ?? null;
         dirtyRef.current = false;
+        pendingRemoteSectionRef.current = null;
         setProject(nextActive);
         setSaveState('idle');
         setSaveError(null);
+        setSaveWarning(null);
+        setSyncNotice(null);
+        setDocSizeKb(null);
         setEpoch((e) => e + 1);
         try {
           if (nextActive) localStorage.setItem(ACTIVE_PROJECT_KEY, nextActive.id);
@@ -477,6 +726,12 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
       replaceProject,
       saveState,
       saveError,
+      saveWarning,
+      docSizeKb,
+      syncNotice,
+      dismissSyncNotice,
+      notifyLocalKeystroke,
+      setActiveEditingSection,
       role: resolvedRole.role,
       resolvedRole,
       activeEmail,
@@ -505,6 +760,12 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     replaceProject,
     saveState,
     saveError,
+    saveWarning,
+    docSizeKb,
+    syncNotice,
+    dismissSyncNotice,
+    notifyLocalKeystroke,
+    setActiveEditingSection,
     accountPreset,
     customEmail,
     setAccountPreset,

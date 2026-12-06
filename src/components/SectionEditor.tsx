@@ -26,6 +26,7 @@ import {
   uid,
 } from '../utils/html';
 import { applyNumbering, figureHtml, numberingStartFor, tableHtml } from '../utils/numbering';
+import { compressImage } from '../utils/image';
 import { babNumber, maxBab, rootOf, sectionKind, sectionLabel, visibleSections } from '../utils/tree';
 import {
   closestIn,
@@ -45,6 +46,8 @@ import CitationPicker from './CitationPicker';
 import MathKeypad from './MathKeypad';
 import { ArabicDialog, FigureDialog, TableDialog, TranscriptDialog } from './BlockDialogs';
 import { Button, Field, IconButton, Modal, STATUS_META, StatusPill, inputCls, useToast } from './ui';
+import { useEditorHistory } from '../hooks/useEditorHistory';
+import { highlightMatchInElement, type FindHighlightTarget } from '../utils/findReplace';
 
 type DialogKind = 'table' | 'figure' | 'arabic' | 'transcript' | null;
 
@@ -63,15 +66,21 @@ const normalize = (html: string) => parseInert(html).innerHTML;
 export default function SectionEditor({
   section,
   focusRev,
+  findTarget,
   onOpenLibrary,
   onOpenRevisions,
+  onOpenFind,
+  onReadOnlyChange,
 }: {
   section: SectionNode;
   focusRev: { id: string; nonce: number } | null;
+  findTarget?: FindHighlightTarget | null;
   onOpenLibrary: () => void;
   onOpenRevisions: (revId?: string) => void;
+  onOpenFind?: () => void;
+  onReadOnlyChange?: (readOnly: boolean) => void;
 }) {
-  const { project, update, resolvedRole, epoch } = useProject();
+  const { project, update, resolvedRole, epoch, notifyLocalKeystroke, setActiveEditingSection } = useProject();
   const toast = useToast();
   const canEdit = resolvedRole.canEditContent;
   const canReview = resolvedRole.canReview;
@@ -100,6 +109,17 @@ export default function SectionEditor({
   const [commentText, setCommentText] = useState('');
   const [editingTitle, setEditingTitle] = useState(false);
   const [stats, setStats] = useState({ words: 0, chars: 0 });
+  const history = useEditorHistory(section.id);
+
+  useEffect(() => {
+    onReadOnlyChange?.(readOnly);
+  }, [readOnly, onReadOnlyChange]);
+
+  const snapshotDom = useCallback((): string => {
+    const ed = editorRef.current;
+    if (!ed) return lastCommitted.current;
+    return dehydrate(ed);
+  }, []);
 
   /* ---------------- commit / load ---------------- */
 
@@ -122,13 +142,15 @@ export default function SectionEditor({
     const html = dehydrate(ed);
     if (html === lastCommitted.current) return;
     lastCommitted.current = html;
+    notifyLocalKeystroke(id);
     update((p) => updateSectionContent(p, id, html, editorLabel(resolvedRole)));
-  }, [update, resolvedRole, readOnly]);
+  }, [update, resolvedRole, readOnly, notifyLocalKeystroke]);
 
   const scheduleCommit = useCallback(() => {
+    notifyLocalKeystroke(sectionIdRef.current);
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(commit, 400);
-  }, [commit]);
+  }, [commit, notifyLocalKeystroke]);
 
   const load = useCallback(
     (html: string) => {
@@ -148,19 +170,27 @@ export default function SectionEditor({
   useLayoutEffect(() => {
     sectionIdRef.current = section.id;
     load(section.contentHtml);
+    history.syncBaseline(section.contentHtml);
     return () => {
       if (timer.current !== undefined) commit();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [section.id, epoch, readOnly]);
 
-  // External changes (e.g. comment deleted → mark unwrapped) reload the editor.
+  useEffect(() => {
+    return () => {
+      setActiveEditingSection(null);
+    };
+  }, [section.id, readOnly, setActiveEditingSection]);
+
+  // External changes (e.g. comment deleted → mark unwrapped, or Find & Replace) reload the editor.
   useEffect(() => {
     if (timer.current !== undefined) return;
     if (section.contentHtml !== lastCommitted.current && normalize(section.contentHtml) !== normalize(lastCommitted.current)) {
       load(section.contentHtml);
+      history.syncBaseline(section.contentHtml);
     }
-  }, [section.contentHtml, load]);
+  }, [section.contentHtml, load, history.syncBaseline]);
 
   // Keep stabilo resolved-state and missing-citation styling in sync without reloading.
   useEffect(() => {
@@ -184,6 +214,59 @@ export default function SectionEditor({
     }, 120);
     return () => window.clearTimeout(t);
   }, [focusRev]);
+
+  // Highlight + scroll to active Find & Replace match in this section.
+  useEffect(() => {
+    if (!findTarget || findTarget.sectionId !== section.id) return;
+    const t = window.setTimeout(() => {
+      const ed = editorRef.current;
+      if (!ed) return;
+      highlightMatchInElement(ed, findTarget.query, findTarget.matchIndex, findTarget.options);
+    }, 60);
+    return () => window.clearTimeout(t);
+  }, [findTarget, section.id]);
+
+  /* ---------------- Undo / Redo ---------------- */
+
+  const applyRestoredHtml = useCallback(
+    (html: string) => {
+      window.clearTimeout(timer.current);
+      timer.current = undefined;
+      const id = sectionIdRef.current;
+      load(html);
+      notifyLocalKeystroke(id);
+      update((p) => updateSectionContent(p, id, html, editorLabel(resolvedRole)));
+    },
+    [load, notifyLocalKeystroke, update, resolvedRole],
+  );
+
+  const handleUndo = useCallback(() => {
+    if (readOnly || !editorRef.current) return;
+    const prev = history.undo(snapshotDom());
+    if (prev === null) return;
+    applyRestoredHtml(prev);
+  }, [readOnly, history, snapshotDom, applyRestoredHtml]);
+
+  const handleRedo = useCallback(() => {
+    if (readOnly || !editorRef.current) return;
+    const next = history.redo(snapshotDom());
+    if (next === null) return;
+    applyRestoredHtml(next);
+  }, [readOnly, history, snapshotDom, applyRestoredHtml]);
+
+  const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (readOnly) return;
+    const mod = e.ctrlKey || e.metaKey;
+    if (!mod || e.altKey) return;
+    const key = e.key.toLowerCase();
+    if (key === 'z' && !e.shiftKey) {
+      e.preventDefault();
+      handleUndo();
+    } else if ((key === 'y' && !e.shiftKey) || (key === 'z' && e.shiftKey)) {
+      e.preventDefault();
+      handleRedo();
+    }
+  };
 
   /* ---------------- selection tracking ---------------- */
 
@@ -211,6 +294,7 @@ export default function SectionEditor({
   const onInput = (e: React.FormEvent<HTMLDivElement>) => {
     refreshEmpty();
     scheduleCommit();
+    history.scheduleCheckpoint(snapshotDom);
     const ne = e.nativeEvent as InputEvent;
     if (ne.data === '@' && !readOnly) {
       const r = editorRef.current && selectionRangeIn(editorRef.current);
@@ -243,28 +327,94 @@ export default function SectionEditor({
     } else setSelectedBlock(null);
   };
 
+  const insertImageFiles = async (files: File[]) => {
+    const targetSectionId = sectionIdRef.current;
+    for (const file of files) {
+      if (!file.type.startsWith('image/')) continue;
+      try {
+        const img = await compressImage(file);
+        if (sectionIdRef.current !== targetSectionId || !editorRef.current) return;
+        const rawName = file.name ? file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() : '';
+        const caption = rawName && !/^image$/i.test(rawName) ? rawName : 'Gambar';
+        const att = { id: uid('att'), dataUrl: img.dataUrl, caption };
+        update((p) => addAttachment(p, att));
+        insertBlockHtml(figureHtml(att.id, caption), { [att.id]: att });
+        toast(`Gambar disisipkan (${Math.max(1, Math.round(img.bytes / 1024))} KB)`);
+      } catch (err) {
+        toast((err as Error).message || 'Gagal memproses gambar.');
+      }
+    }
+  };
+
   const onPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
     if (readOnly) return;
     e.preventDefault();
     const ed = editorRef.current;
     if (!ed) return;
+    const range = selectionRangeIn(ed) ?? restoreRange(ed, savedRange.current);
+    if (range) savedRange.current = range.cloneRange();
+
+    const pastedImages: File[] = [];
+    for (const file of Array.from(e.clipboardData.files || [])) {
+      if (file.type.startsWith('image/')) pastedImages.push(file);
+    }
+    if (!pastedImages.length && e.clipboardData.items) {
+      for (const item of Array.from(e.clipboardData.items)) {
+        if (item.kind === 'file' && item.type.startsWith('image/')) {
+          const f = item.getAsFile();
+          if (f) pastedImages.push(f);
+        }
+      }
+    }
+    if (pastedImages.length) {
+      void insertImageFiles(pastedImages);
+      return;
+    }
+
     const htmlData = e.clipboardData.getData('text/html');
     const plainData = e.clipboardData.getData('text/plain');
     const paragraphs = sanitizePastedParagraphs(htmlData, plainData);
     if (!paragraphs.length) return;
-    const range = selectionRangeIn(ed) ?? restoreRange(ed, savedRange.current);
+    history.checkpointBeforeMutation(snapshotDom());
     insertSanitizedPaste(ed, range, paragraphs);
     const nextRange = selectionRangeIn(ed);
     if (nextRange) savedRange.current = nextRange.cloneRange();
     refreshEmpty();
+    history.commitSnapshot(snapshotDom());
     scheduleCommit();
+  };
+
+  const onDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (readOnly) return;
+    if (e.dataTransfer?.types?.includes('Files')) {
+      e.preventDefault();
+    }
+  };
+
+  const onDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (readOnly) return;
+    const droppedImages = Array.from(e.dataTransfer?.files || []).filter((f) => f.type.startsWith('image/'));
+    if (!droppedImages.length) return;
+    e.preventDefault();
+    const ed = editorRef.current;
+    if (!ed) return;
+    const range = selectionRangeIn(ed) ?? restoreRange(ed, savedRange.current);
+    if (range) savedRange.current = range.cloneRange();
+    void insertImageFiles(droppedImages);
   };
 
   const onFocus = () => {
     if (readOnly) return;
+    setActiveEditingSection(sectionIdRef.current);
     document.execCommand('defaultParagraphSeparator', false, 'p');
     const ed = editorRef.current!;
     if (!ed.innerHTML.trim()) ed.innerHTML = '<p><br></p>';
+  };
+
+  const onBlur = () => {
+    history.flushPendingCheckpoint(snapshotDom());
+    if (timer.current !== undefined) commit();
+    setActiveEditingSection(null);
   };
 
   const exec = (cmd: string, value?: string) => {
@@ -273,10 +423,12 @@ export default function SectionEditor({
     if (!selectionRangeIn(ed)) {
       restoreRange(ed, savedRange.current);
     }
+    history.checkpointBeforeMutation(snapshotDom());
     document.execCommand(cmd, false, value);
     const nextRange = selectionRangeIn(ed);
     if (nextRange) savedRange.current = nextRange.cloneRange();
     refreshEmpty();
+    history.commitSnapshot(snapshotDom());
     scheduleCommit();
   };
 
@@ -292,6 +444,7 @@ export default function SectionEditor({
     const ref = project.references.find((r) => r.id === refId);
     const ed = editorRef.current;
     if (!ref || !ed) return;
+    history.checkpointBeforeMutation(snapshotDom());
     const range = restoreRange(ed, savedRange.current);
     if (fromAt.current) {
       removeAtTrigger(range);
@@ -304,6 +457,7 @@ export default function SectionEditor({
     insertInline(ed, range, cite);
     refreshEmpty();
     commit();
+    history.commitSnapshot(lastCommitted.current);
     toast(`Sitasi ${mode === 'narrative' ? 'Naratif' : 'Kurung'} disisipkan`);
   };
 
@@ -311,6 +465,7 @@ export default function SectionEditor({
     const ed = editorRef.current!;
     const editing = math?.editing ? math.target : undefined;
     setMath(null);
+    history.checkpointBeforeMutation(snapshotDom());
     if (editing && editing.isConnected && editing.classList.contains('katex-block') === display) {
       editing.setAttribute('data-tex', tex);
       hydrateMathElement(editing, true);
@@ -335,17 +490,21 @@ export default function SectionEditor({
     }
     refreshEmpty();
     commit();
+    history.commitSnapshot(lastCommitted.current);
   };
 
   const deleteMath = () => {
+    history.checkpointBeforeMutation(snapshotDom());
     math?.target?.remove();
     setMath(null);
     commit();
+    history.commitSnapshot(lastCommitted.current);
   };
 
   const insertBlockHtml = (html: string, extraAttachments?: Record<string, { id: string; dataUrl: string; caption: string }>) => {
     const ed = editorRef.current!;
     setDialog(null);
+    history.checkpointBeforeMutation(snapshotDom());
     const range = restoreRange(ed, savedRange.current);
     const nodes = insertBlocks(ed, range, html);
     const wrap = document.createElement('div');
@@ -358,22 +517,27 @@ export default function SectionEditor({
     });
     refreshEmpty();
     commit();
+    history.commitSnapshot(lastCommitted.current);
   };
 
   const deleteSelectedBlock = () => {
     if (!selectedBlock) return;
+    history.checkpointBeforeMutation(snapshotDom());
     selectedBlock.remove();
     setSelectedBlock(null);
     commit();
+    history.commitSnapshot(lastCommitted.current);
   };
 
   const tableOp = (op: 'row' | 'col' | 'delrow') => {
     if (!tableCell || !tableCell.isConnected) return;
+    history.checkpointBeforeMutation(snapshotDom());
     if (op === 'row') tableAddRow(tableCell);
     else if (op === 'col') tableAddCol(tableCell);
     else tableDeleteRow(tableCell);
     setTableCell(null);
     commit();
+    history.commitSnapshot(lastCommitted.current);
   };
 
   /* ---------------- stabilo (Pembimbing) ---------------- */
@@ -544,6 +708,25 @@ export default function SectionEditor({
         <div className="sticky top-0 z-10 px-3 py-2 bg-ivory/95 backdrop-blur border-b border-warm flex flex-wrap items-center gap-1.5">
           {modeSwitch}
           {isDualRole && <span className="w-px h-6 bg-warm mx-0.5" />}
+          <IconButton
+            label="Urungkan (Ctrl+Z)"
+            disabled={!history.canUndo}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleUndo}
+            className="disabled:pointer-events-none"
+          >
+            <span aria-hidden="true">↶</span>
+          </IconButton>
+          <IconButton
+            label="Ulangi (Ctrl+Y / Ctrl+Shift+Z)"
+            disabled={!history.canRedo}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={handleRedo}
+            className="disabled:pointer-events-none"
+          >
+            <span aria-hidden="true">↷</span>
+          </IconButton>
+          <span className="w-px h-6 bg-warm mx-0.5" />
           <Button variant="primary" size="sm" onMouseDown={(e) => e.preventDefault()} onClick={openPicker} className="!py-2">
             + Sisipkan Sitasi
           </Button>
@@ -561,6 +744,12 @@ export default function SectionEditor({
           {tb('Sisipkan gambar', <span className="text-xs">Gambar</span>, () => setDialog('figure'))}
           {tb('Teks Arab (RTL)', <span style={{ fontFamily: 'Amiri, serif' }}>ع</span>, () => setDialog('arabic'))}
           {tb('Transkrip wawancara P:/N:', <span className="text-xs">P:/N:</span>, () => setDialog('transcript'))}
+          {onOpenFind && (
+            <>
+              <span className="w-px h-6 bg-warm mx-0.5" />
+              {tb('Cari & Ganti (Ctrl+F)', <span className="text-xs">🔍 Cari</span>, onOpenFind)}
+            </>
+          )}
           {tableCell && (
             <>
               <span className="w-px h-6 bg-warm mx-0.5" />
@@ -584,26 +773,47 @@ export default function SectionEditor({
           <span className="px-2 py-0.5 rounded-full bg-yellow-300 text-yellow-950 font-bold text-[11px]">{resolvedRole.badge}</span>
           <span className="font-semibold">{resolvedRole.displayName}</span>
           <span>— blok teks lalu ketuk “Stabilo + Komentar”. Naskah tidak dapat diubah di mode tinjauan.</span>
-          {stabiloText && (
-            <Button
-              variant="dark"
-              size="sm"
-              className="ml-auto !bg-yellow-400 !text-yellow-950 hover:!bg-yellow-300"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => setCommentOpen(true)}
-            >
-              🖍 Stabilo + Komentar
-            </Button>
-          )}
+          <div className="ml-auto flex items-center gap-1.5">
+            {onOpenFind && (
+              <Button variant="secondary" size="sm" onMouseDown={(e) => e.preventDefault()} onClick={onOpenFind}>
+                🔍 Cari
+              </Button>
+            )}
+            {stabiloText && (
+              <Button
+                variant="dark"
+                size="sm"
+                className="!bg-yellow-400 !text-yellow-950 hover:!bg-yellow-300"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setCommentOpen(true)}
+              >
+                🖍 Stabilo + Komentar
+              </Button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="sticky top-0 z-10 px-4 py-2.5 bg-stone-100 border-b border-warm text-xs text-ink-muted flex flex-wrap items-center gap-2">
           <span className="font-bold text-ink">Mode Hanya Baca (Belum Terdaftar)</span>
           <span>— gunakan tombol Gabung Kode di bilah atas untuk masuk sebagai Siswa atau Pembimbing.</span>
+          {onOpenFind && (
+            <Button variant="secondary" size="sm" className="ml-auto" onMouseDown={(e) => e.preventDefault()} onClick={onOpenFind}>
+              🔍 Cari
+            </Button>
+          )}
         </div>
       )}
 
-      <CiteActionBar editorRef={editorRef} references={project.references} enabled={!readOnly} onChange={scheduleCommit} onToast={toast} />
+      <CiteActionBar
+        editorRef={editorRef}
+        references={project.references}
+        enabled={!readOnly}
+        onChange={() => {
+          commit();
+          history.commitSnapshot(lastCommitted.current);
+        }}
+        onToast={toast}
+      />
 
       {/* Writing surface */}
       <div className="px-4 sm:px-8 py-6 bg-white">
@@ -622,10 +832,13 @@ export default function SectionEditor({
                   : 'Mulai tulis paragraf KTI di sini, atau ketik @ untuk menyisipkan sitasi…'
             }
             onInput={onInput}
+            onKeyDown={onKeyDown}
             onClick={onClick}
             onPaste={onPaste}
+            onDragOver={onDragOver}
+            onDrop={onDrop}
             onFocus={onFocus}
-            onBlur={() => timer.current !== undefined && commit()}
+            onBlur={onBlur}
           />
         </div>
       </div>

@@ -202,14 +202,6 @@ export function dehydrate(root: HTMLElement): string {
   return html === '<p><br></p>' || html === '<br>' ? '' : html;
 }
 
-/** Hydrates an HTML string (inert) and returns the rendered string — used by the compiler. */
-export function hydrateHtmlString(html: string, ctx: HydrateContext): string {
-  const body = parseInert(html);
-  sanitizeRoot(body);
-  hydrate(body, { ...ctx, editable: false });
-  return body.innerHTML;
-}
-
 /** Unwraps every <mark data-rev-id> (keeps text). Optionally only for one revision id. */
 export function unwrapMarks(root: Element, revId?: string): void {
   const sel = revId ? `mark[data-rev-id="${CSS.escape(revId)}"]` : 'mark[data-rev-id]';

@@ -56,7 +56,7 @@ if (isFirebaseConfigured) {
   }
 }
 
-export { app, auth, db, googleProvider };
+export { auth, db };
 
 export async function signInWithGoogle(): Promise<User> {
   if (!auth || !googleProvider) {

@@ -11,6 +11,7 @@ import AutoSectionView from './components/AutoSectionView';
 import MetadataDrawer from './components/MetadataDrawer';
 import LibraryDrawer from './components/LibraryDrawer';
 import RevisionDrawer from './components/RevisionDrawer';
+import FindReplaceDrawer from './components/FindReplaceDrawer';
 import ImportDocxModal, { type DocxImportPlan } from './components/ImportDocxModal';
 import PreviewPane, { A4Page } from './components/PreviewPane';
 import { compileTwoPass, type CompileResult, type CompiledPage } from './compiler/paginate';
@@ -18,6 +19,8 @@ import { getStorageAdapter } from './services/storage';
 import { applyDocxImport, pruneAttachments, type DocxApplyEntry } from './state/projectOps';
 import { exportProjectToDocx } from './utils/exportDocx';
 import { parseDocxForKti, type DocxImportResult } from './utils/importDocx';
+import { clearAllEditorHistory } from './hooks/useEditorHistory';
+import { type FindHighlightTarget } from './utils/findReplace';
 import { downloadText } from './utils/html';
 import { isAutoSection, sectionKind, visibleSections } from './utils/tree';
 
@@ -49,6 +52,11 @@ function Studio() {
     isCoordinator,
     saveState,
     saveError,
+    saveWarning,
+    docSizeKb,
+    syncNotice,
+    dismissSyncNotice,
+    notifyLocalKeystroke,
     role,
     resolvedRole,
     activeEmail,
@@ -75,6 +83,11 @@ function Studio() {
   const [revOpen, setRevOpen] = useState(false);
   const [revFocus, setRevFocus] = useState<string | null>(null);
   const [editorFocusRev, setEditorFocusRev] = useState<{ id: string; nonce: number } | null>(null);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findFocusNonce, setFindFocusNonce] = useState(0);
+  const [findShowReplace, setFindShowReplace] = useState(false);
+  const [findTarget, setFindTarget] = useState<FindHighlightTarget | null>(null);
+  const [editorReadOnly, setEditorReadOnly] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
 
@@ -172,10 +185,56 @@ function Studio() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project, showPreview, compile]);
 
-  // Reset compiled preview when switching projects
+  // Reset compiled preview and per-section undo history when switching projects or importing
   useEffect(() => {
     setResult(null);
-  }, [project.id]);
+    clearAllEditorHistory();
+  }, [project.id, epoch]);
+
+  const openFind = useCallback((preferReplace = false) => {
+    setFindShowReplace(preferReplace);
+    setFindOpen(true);
+    setFindFocusNonce((n) => n + 1);
+  }, []);
+
+  // Global Ctrl+F / Cmd+F and Ctrl+H shortcuts for Find & Replace
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (!mod || e.altKey) return;
+      const key = e.key.toLowerCase();
+      if (key === 'f' && !e.shiftKey) {
+        e.preventDefault();
+        openFind(false);
+      } else if (key === 'h' && !e.shiftKey) {
+        e.preventDefault();
+        openFind(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [openFind]);
+
+  // Surface toast once when a new size warning or save error (e.g. >980 KB block) occurs.
+  const lastToastedWarningRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (saveWarning && saveWarning !== lastToastedWarningRef.current) {
+      lastToastedWarningRef.current = saveWarning;
+      toast(saveWarning);
+    } else if (!saveWarning) {
+      lastToastedWarningRef.current = null;
+    }
+  }, [saveWarning, toast]);
+
+  const lastToastedErrorRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (saveError && saveError !== lastToastedErrorRef.current) {
+      lastToastedErrorRef.current = saveError;
+      toast(saveError);
+    } else if (!saveError) {
+      lastToastedErrorRef.current = null;
+    }
+  }, [saveError, toast]);
 
   const print = async () => {
     await flushEditor();
@@ -352,25 +411,48 @@ function Studio() {
   const saveLabel = {
     idle: isCloudMode ? 'Tersimpan di cloud' : '',
     saving: 'Menyimpan...',
-    saved: isCloudMode ? 'Tersimpan di cloud' : 'Tersimpan',
+    saved: isCloudMode
+      ? saveWarning && docSizeKb
+        ? `Tersimpan di cloud (${docSizeKb} KB)`
+        : 'Tersimpan di cloud'
+      : 'Tersimpan',
     error: 'Gagal simpan',
   }[saveState];
 
   const editorArea = () => {
     if (!section) return null;
     const kind = sectionKind(section);
-    if (kind === 'abstrak') return <AbstractEditor key={`${section.id}-${epoch}-${role}-${activeEmail}-${importNonce}`} section={section} />;
+    if (kind === 'abstrak')
+      return (
+        <AbstractEditor
+          key={`${section.id}-${epoch}-${role}-${activeEmail}-${importNonce}`}
+          section={section}
+          findTarget={findTarget}
+          onOpenFind={() => openFind(false)}
+        />
+      );
     if (isAutoSection(section))
       return (
         <AutoSectionView
           section={section}
           pageMap={result?.toc ?? null}
+          findTarget={findTarget}
           onEditMetadata={() => setMetaOpen(true)}
           onOpenLibrary={() => setLibOpen(true)}
           onOpenPreview={() => setView('preview')}
         />
       );
-    return <SectionEditor section={section} focusRev={editorFocusRev} onOpenLibrary={() => setLibOpen(true)} onOpenRevisions={openRevisions} />;
+    return (
+      <SectionEditor
+        section={section}
+        focusRev={editorFocusRev}
+        findTarget={findTarget}
+        onOpenLibrary={() => setLibOpen(true)}
+        onOpenRevisions={openRevisions}
+        onOpenFind={() => openFind(false)}
+        onReadOnlyChange={setEditorReadOnly}
+      />
+    );
   };
 
   const accountSelectValue = accountPreset === 'CUSTOM' ? 'CUSTOM' : accountPreset;
@@ -497,6 +579,15 @@ function Studio() {
 
             <Button size="sm" onClick={() => setMetaOpen(true)} className="hidden xl:inline-flex shrink-0 whitespace-nowrap">
               Identitas
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => openFind(false)}
+              className={`shrink-0 whitespace-nowrap ${findOpen ? '!border-coffee !bg-coffee-light' : ''}`}
+              title={resolvedRole.canEditContent ? 'Cari & Ganti (Ctrl+F / Ctrl+H)' : 'Cari di Naskah (Ctrl+F)'}
+            >
+              <span aria-hidden="true">🔍</span>
+              <span className="hidden min-[1180px]:inline">Cari</span>
             </Button>
             <Button
               size="sm"
@@ -635,10 +726,32 @@ function Studio() {
       )}
 
       {saveError && (
-        <div className="no-print bg-red-50 border-b border-red-200 text-red-800 text-xs px-4 py-2">
-          {saveError}{' '}
-          <button type="button" className="underline font-semibold" onClick={exportJson}>
+        <div className="no-print bg-red-50 border-b border-red-200 text-red-800 text-xs px-4 py-2 flex flex-wrap items-center gap-2">
+          <span>{saveError}</span>
+          <button type="button" className="underline font-semibold ml-auto" onClick={exportJson}>
             Ekspor JSON sekarang
+          </button>
+        </div>
+      )}
+
+      {saveWarning && !saveError && (
+        <div className="no-print bg-amber-50 border-b border-amber-300 text-amber-950 text-xs px-4 py-2 flex flex-wrap items-center gap-2">
+          <span>
+            <strong>Peringatan ukuran dokumen:</strong> {saveWarning}
+          </span>
+          <button type="button" className="underline font-semibold ml-auto" onClick={exportJson}>
+            Cadangkan JSON
+          </button>
+        </div>
+      )}
+
+      {syncNotice && (
+        <div className="no-print bg-orange-50 border-b border-orange-200 text-orange-950 text-xs px-4 py-2 flex flex-wrap items-center gap-2">
+          <span>
+            <strong>Info sinkronisasi:</strong> {syncNotice}
+          </span>
+          <button type="button" className="underline font-semibold ml-auto" onClick={dismissSyncNotice}>
+            Tutup
           </button>
         </div>
       )}
@@ -720,7 +833,14 @@ function Studio() {
         {effectiveView === 'split' ? (
           <main ref={splitWrapRef} className="flex-1 min-w-0 flex h-[calc(100vh-60px)] overflow-hidden">
             <div className="h-full overflow-y-auto p-3 sm:p-4 min-w-0" style={{ width: `${splitPct}%` }}>
-              <div className="max-w-3xl mx-auto">{editorArea()}</div>
+              <div
+                className="max-w-3xl mx-auto"
+                onInputCapture={() => {
+                  if (section) notifyLocalKeystroke(section.id);
+                }}
+              >
+                {editorArea()}
+              </div>
             </div>
             <div
               role="separator"
@@ -751,7 +871,14 @@ function Studio() {
           </main>
         ) : (
           <main className="flex-1 min-w-0 p-3 sm:p-5">
-            <div className={effectiveView === 'edit' ? 'max-w-4xl mx-auto' : 'hidden'}>{editorArea()}</div>
+            <div
+              className={effectiveView === 'edit' ? 'max-w-4xl mx-auto' : 'hidden'}
+              onInputCapture={() => {
+                if (section) notifyLocalKeystroke(section.id);
+              }}
+            >
+              {editorArea()}
+            </div>
             {effectiveView === 'preview' && (
               <PreviewPane
                 result={result}
@@ -781,6 +908,16 @@ function Studio() {
       <MetadataDrawer open={metaOpen} onClose={() => setMetaOpen(false)} />
       <LibraryDrawer open={libOpen} onClose={() => setLibOpen(false)} />
       <RevisionDrawer open={revOpen} onClose={() => setRevOpen(false)} focusId={revFocus} onGoTo={goToRevision} />
+      <FindReplaceDrawer
+        open={findOpen}
+        focusNonce={findFocusNonce}
+        showReplaceInitial={findShowReplace}
+        activeSectionId={section?.id ?? ''}
+        readOnly={!resolvedRole.canEditContent || (section ? !isAutoSection(section) && sectionKind(section) !== 'abstrak' && editorReadOnly : false)}
+        onClose={() => setFindOpen(false)}
+        onSelectSection={select}
+        onHighlight={setFindTarget}
+      />
       <ImportDocxModal
         open={Boolean(docxImportResult)}
         result={docxImportResult}

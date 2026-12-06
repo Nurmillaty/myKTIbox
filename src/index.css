@@ -85,6 +85,12 @@ html, body {
   50% { background: #f59e0b; box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.4); }
 }
 
+/* Non-invasive Find & Replace highlight */
+::highlight(kti-find-active) {
+  background-color: #fbbf24;
+  color: #1c1917;
+}
+
 /* Non-editable islands */
 .kti-editor .katex-inline,
 .kti-editor .katex-block { cursor: pointer; border-radius: 4px; }

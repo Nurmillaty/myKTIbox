@@ -32,6 +32,7 @@ export default function AuthGate({ children }: { children: ReactNode }) {
   const [joining, setJoining] = useState(false);
   const [joinError, setJoinError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   const handleSignIn = async () => {
     setSigningIn(true);
@@ -41,6 +42,26 @@ export default function AuthGate({ children }: { children: ReactNode }) {
       // Error surfaced via authError
     } finally {
       setSigningIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await signOut();
+    } catch (err) {
+      toast(`Gagal keluar dari akun: ${(err as Error)?.message || String(err)}`);
+    }
+  };
+
+  const handleRefresh = async () => {
+    setRefreshing(true);
+    setJoinError(null);
+    try {
+      await refreshProjects();
+    } catch (err) {
+      setJoinError(`Gagal memuat daftar proyek dari cloud: ${(err as Error)?.message || String(err)}`);
+    } finally {
+      setRefreshing(false);
     }
   };
 
@@ -57,6 +78,8 @@ export default function AuthGate({ children }: { children: ReactNode }) {
       }
       setJoinCode('');
       toast(res.message || 'Berhasil bergabung ke proyek KTI');
+    } catch (err) {
+      setJoinError(`Gagal bergabung ke proyek: ${(err as Error)?.message || String(err)}`);
     } finally {
       setJoining(false);
     }
@@ -180,7 +203,7 @@ export default function AuthGate({ children }: { children: ReactNode }) {
                 <div className="text-xs font-semibold text-ink">{authUser.displayName}</div>
                 <div className="text-[11px] text-ink-muted">{authUser.email}</div>
               </div>
-              <Button size="sm" variant="ghost" onClick={signOut}>
+              <Button size="sm" variant="ghost" onClick={handleSignOut}>
                 Keluar
               </Button>
             </div>
@@ -222,8 +245,8 @@ export default function AuthGate({ children }: { children: ReactNode }) {
                 <Button type="submit" variant="primary" disabled={joining || !joinCode.trim()}>
                   {joining ? 'Mencari proyek…' : 'Gabung Proyek'}
                 </Button>
-                <Button type="button" variant="ghost" onClick={refreshProjects}>
-                  ↻ Periksa Ulang
+                <Button type="button" variant="ghost" onClick={handleRefresh} disabled={refreshing}>
+                  {refreshing ? 'Memeriksa…' : '↻ Periksa Ulang'}
                 </Button>
               </div>
             </form>
