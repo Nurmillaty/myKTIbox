@@ -23,7 +23,7 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 import type { Honorific, KtiProject } from '../types/kti';
-import { db, isFirebaseConfigured } from './firebase';
+import { auth, db, isFirebaseConfigured } from './firebase';
 
 /* ------------------------------------------------------------------ */
 /* Per-Team Role Routing & Join-by-Code (Firestore-ready)             */
@@ -206,6 +206,8 @@ export interface StorageAdapter {
   importProjectJson(json: string): Promise<KtiProject>;
   /** Loads the list of coordinator emails (from `settings/school` in Firestore or defaults locally). */
   getCoordinatorEmails(): Promise<string[]>;
+  /** Checks whether `email` is a coordinator according to `settings/school.coordinatorEmails`. */
+  isCoordinator(email: string, coordinatorEmails?: string[]): Promise<boolean>;
   /** Lists all projects accessible to `email` based on coordinator / advisor / student role. */
   listProjectsForUser(email: string, coordinatorEmails?: string[]): Promise<KtiProject[]>;
   /** Finds a project matching `groupCode` or `advisorCode` and adds `email` to the matching role array. */
@@ -302,6 +304,36 @@ function cleanForFirestore<T>(obj: T): T {
 const PREFIX = 'myktibox:project:';
 const ACTIVE_KEY = 'myktibox:activeProjectId';
 
+/**
+ * Picks the active project strictly from an authorized list, preferring the cached
+ * `localStorage` project ID only when it belongs to `authorized`, and syncs `localStorage`.
+ */
+export function pickActiveProject(authorized: KtiProject[]): KtiProject | null {
+  if (authorized.length === 0) {
+    try {
+      window.localStorage.removeItem(ACTIVE_KEY);
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+
+  let cachedId: string | null = null;
+  try {
+    cachedId = window.localStorage.getItem(ACTIVE_KEY);
+  } catch {
+    cachedId = null;
+  }
+
+  const chosen = (cachedId ? authorized.find((p) => p.id === cachedId) : undefined) ?? authorized[0];
+  try {
+    window.localStorage.setItem(ACTIVE_KEY, chosen.id);
+  } catch {
+    // ignore
+  }
+  return chosen;
+}
+
 export class LocalStorageAdapter implements StorageAdapter {
   constructor(private readonly store: Storage = window.localStorage) {}
 
@@ -355,6 +387,13 @@ export class LocalStorageAdapter implements StorageAdapter {
 
   async getCoordinatorEmails(): Promise<string[]> {
     return [...COORDINATOR_EMAILS];
+  }
+
+  async isCoordinator(email: string, coordinatorEmails?: string[]): Promise<boolean> {
+    const norm = normEmail(email);
+    if (!norm) return false;
+    const coords = (coordinatorEmails ?? (await this.getCoordinatorEmails())).map(normEmail).filter(Boolean);
+    return coords.includes(norm);
   }
 
   private getAllLocalProjects(): KtiProject[] {
@@ -414,11 +453,14 @@ export class FirestoreAdapter implements StorageAdapter {
           return Array.from(new Set(data.coordinatorEmails.map((e: unknown) => normEmail(String(e || ''))).filter(Boolean)));
         }
       } else {
-        // Best-effort seed of settings/school on first run (ignored if rules block non-admin writes).
-        try {
-          await setDoc(ref, { coordinatorEmails: COORDINATOR_EMAILS }, { merge: true });
-        } catch {
-          // Expected for non-coordinator accounts under strict rules.
+        // Only attempt best-effort seed if the signed-in user is a default coordinator.
+        const currentEmail = normEmail(auth?.currentUser?.email || '');
+        if (currentEmail && COORDINATOR_EMAILS.map(normEmail).includes(currentEmail)) {
+          try {
+            await setDoc(ref, { coordinatorEmails: COORDINATOR_EMAILS }, { merge: true });
+          } catch {
+            // Ignored if rules block initial creation.
+          }
         }
       }
     } catch (err) {
@@ -427,13 +469,49 @@ export class FirestoreAdapter implements StorageAdapter {
     return [...COORDINATOR_EMAILS];
   }
 
+  async isCoordinator(email: string, coordinatorEmails?: string[]): Promise<boolean> {
+    const norm = normEmail(email);
+    if (!norm) return false;
+    const coords = (coordinatorEmails ?? (await this.getCoordinatorEmails())).map(normEmail).filter(Boolean);
+    return coords.includes(norm);
+  }
+
   async getProject(id?: string): Promise<KtiProject | null> {
+    const currentEmail = normEmail(auth?.currentUser?.email || '');
+    if (!currentEmail) return null;
+
+    const coord = await this.isCoordinator(currentEmail);
+
+    // For non-coordinators (Pembimbing / Siswa), NEVER call getDoc on a stale
+    // localStorage ID or unverified project ID — always resolve from filtered queries.
+    if (!coord) {
+      const authorized = await this.listProjectsForUser(currentEmail);
+      if (id) {
+        const match = authorized.find((p) => p.id === id) ?? null;
+        if (match) {
+          try {
+            window.localStorage.setItem(ACTIVE_KEY, match.id);
+          } catch {
+            // ignore
+          }
+        }
+        return match;
+      }
+      return pickActiveProject(authorized);
+    }
+
     const targetId = id ?? window.localStorage.getItem(ACTIVE_KEY);
     if (!targetId) return null;
     const snap = await getDoc(doc(this.firestore, PROJECTS_COL, targetId));
     if (!snap.exists()) return null;
     try {
-      return validateProject({ id: snap.id, ...snap.data() });
+      const project = validateProject({ id: snap.id, ...snap.data() });
+      try {
+        window.localStorage.setItem(ACTIVE_KEY, project.id);
+      } catch {
+        // ignore
+      }
+      return project;
     } catch (err) {
       console.warn('[firestore] Dokumen proyek tidak valid:', err);
       return null;
@@ -465,7 +543,7 @@ export class FirestoreAdapter implements StorageAdapter {
     const norm = normEmail(email);
     if (!norm) return [];
 
-    const coords = (coordinatorEmails ?? (await this.getCoordinatorEmails())).map(normEmail);
+    const coord = await this.isCoordinator(norm, coordinatorEmails);
     const colRef = collection(this.firestore, PROJECTS_COL);
     const byId = new Map<string, KtiProject>();
 
@@ -480,7 +558,7 @@ export class FirestoreAdapter implements StorageAdapter {
       }
     };
 
-    if (coords.includes(norm)) {
+    if (coord) {
       const snap = await getDocs(colRef);
       ingest(snap.docs);
     } else {

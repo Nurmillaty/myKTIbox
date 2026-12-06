@@ -16,6 +16,7 @@ import {
   getStorageAdapter,
   joinByCode,
   normEmail,
+  pickActiveProject,
   resolveUserRole,
   StorageQuotaError,
   type JoinCodeResult,
@@ -163,15 +164,12 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
         const list = await adapter.listProjectsForUser(email, coords);
         const normalized = list.map((p) => normalizeNumbering(pruneAttachments(p)));
         setProjects(normalized);
+        setSaveError(null);
 
-        if (normalized.length === 0) {
-          dirtyRef.current = false;
-          setProject(null);
-        } else {
-          const lastId = localStorage.getItem(ACTIVE_PROJECT_KEY);
-          const chosen = normalized.find((p) => p.id === lastId) ?? normalized[0];
-          dirtyRef.current = false;
-          setProject(chosen);
+        const chosen = pickActiveProject(normalized);
+        dirtyRef.current = false;
+        setProject(chosen);
+        if (chosen) {
           setEpoch((e) => e + 1);
         }
       } catch (err) {

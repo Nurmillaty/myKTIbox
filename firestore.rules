@@ -15,12 +15,15 @@ service cloud.firestore {
       return isSignedIn() &&
         exists(/databases/$(database)/documents/settings/school) &&
         get(/databases/$(database)/documents/settings/school).data.coordinatorEmails is list &&
-        userEmail() in get(/databases/$(database)/documents/settings/school).data.coordinatorEmails;
+        (
+          userEmail() in get(/databases/$(database)/documents/settings/school).data.coordinatorEmails ||
+          request.auth.token.email in get(/databases/$(database)/documents/settings/school).data.coordinatorEmails
+        );
     }
 
     function isProjectMember(data) {
-      return (data.advisorEmails is list && userEmail() in data.advisorEmails) ||
-        (data.studentEmails is list && userEmail() in data.studentEmails);
+      return (data.advisorEmails is list && (userEmail() in data.advisorEmails || request.auth.token.email in data.advisorEmails)) ||
+        (data.studentEmails is list && (userEmail() in data.studentEmails || request.auth.token.email in data.studentEmails));
     }
 
     // Controlled join by groupCode: may only append the caller's email to studentEmails.
@@ -67,11 +70,15 @@ service cloud.firestore {
     // KTI project documents
     match /projects/{projectId} {
       allow get: if isSignedIn() && (isCoordinator() || isProjectMember(resource.data));
-      // Members & coordinators can list their projects; authenticated users may run a limit(1)
-      // join-code lookup query on metadata.groupCode or metadata.advisorCode.
+      // Members & coordinators can list their projects (using direct `in` checks so Firestore's
+      // query constraint analyzer matches `array-contains` queries on advisorEmails/studentEmails);
+      // authenticated users may also run a limit(1) join-code lookup query.
       allow list: if isSignedIn() && (
         isCoordinator() ||
-        isProjectMember(resource.data) ||
+        userEmail() in resource.data.advisorEmails ||
+        userEmail() in resource.data.studentEmails ||
+        request.auth.token.email in resource.data.advisorEmails ||
+        request.auth.token.email in resource.data.studentEmails ||
         request.query.limit <= 1
       );
       allow create: if isSignedIn() && (isCoordinator() || isProjectMember(request.resource.data));
