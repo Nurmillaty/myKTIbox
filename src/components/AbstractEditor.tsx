@@ -49,7 +49,8 @@ export default function AbstractEditor({
 
   const canEdit = resolvedRole.canEditContent;
   const canReview = resolvedRole.canReview;
-  const readOnly = !canEdit;
+  const isLockedByApproval = resolvedRole.role === 'SISWA' && section.status === 'DISETUJUI';
+  const readOnly = !canEdit || isLockedByApproval;
   const history = useEditorHistory(section.id);
 
   // Initialize history baseline on mount / section switch
@@ -167,7 +168,10 @@ export default function AbstractEditor({
   const kwCount = keywords.split(/[,;]/).filter((k) => k.trim()).length;
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    if (readOnly) return;
+    if (readOnly) {
+      e.preventDefault();
+      return;
+    }
     e.preventDefault();
     const htmlData = e.clipboardData.getData('text/html');
     const plainData = e.clipboardData.getData('text/plain');
@@ -193,7 +197,7 @@ export default function AbstractEditor({
   };
   const statuses = canReview
     ? (['DRAF', 'MENUNGGU_REVIEW', 'REVISI', 'DISETUJUI'] as const)
-    : canEdit
+    : canEdit && !isLockedByApproval
       ? (['DRAF', 'MENUNGGU_REVIEW'] as const)
       : ([] as const);
 
@@ -221,6 +225,17 @@ export default function AbstractEditor({
           <StatusPill status={section.status} />
         </div>
       </div>
+
+      {isLockedByApproval && (
+        <div className="px-4 py-2.5 bg-emerald-50 border-b border-emerald-300 text-xs text-emerald-900 flex flex-wrap items-center gap-2">
+          <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white font-bold text-[11px] shrink-0">
+            🔒 Disetujui
+          </span>
+          <span className="font-medium">
+            Bagian ini telah Disetujui oleh Pembimbing. Hubungi pembimbing untuk mengubah status ke Revisi jika diperlukan perubahan.
+          </span>
+        </div>
+      )}
 
       {/* Undo / Redo & Find toolbar */}
       {(!readOnly || onOpenFind) && (

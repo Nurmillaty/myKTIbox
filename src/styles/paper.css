@@ -351,14 +351,24 @@
 
 /* ---------- Print ---------- */
 @page {
-  size: A4;
+  size: A4 portrait;
   margin: 0;
 }
 
 #print-root { display: none; }
 
 @media print {
-  html, body { background: #fff !important; margin: 0 !important; padding: 0 !important; }
+  @page {
+    size: A4 portrait;
+    margin: 0;
+  }
+  html, body {
+    background: #fff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
   #root { display: none !important; }
   #print-root { display: block !important; }
   #print-root .kti-page {

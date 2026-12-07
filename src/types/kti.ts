@@ -43,6 +43,8 @@ export interface ProjectMetadata {
   customAcknowledgments: string[]; // Parents, external institutions, peers
 }
 
+export type ReferenceSourceType = 'book' | 'journal' | 'scripture' | 'regulation' | 'web';
+
 export interface CslAuthor {
   family: string;
   given?: string;
@@ -52,6 +54,7 @@ export interface CslAuthor {
 export interface CslReference {
   id: string;
   type: 'article-journal' | 'book' | 'chapter' | 'paper-conference' | 'webpage' | 'thesis';
+  sourceType?: ReferenceSourceType;
   title: string;
   authors: CslAuthor[];
   year: string;
@@ -65,6 +68,8 @@ export interface CslReference {
   url?: string;
   accessedDate?: string; // e.g., "4.14.26"
 }
+
+export type ReferenceItem = CslReference;
 
 export interface SectionNode {
   id: string;
@@ -117,6 +122,7 @@ export interface ZoteroSyncConfig {
 export interface KtiProject {
   id: string;
   schemaVersion: 1;
+  updatedAt?: string;
   metadata: ProjectMetadata;
   /** Top-level normalized email arrays for Firestore `array-contains` queries. */
   advisorEmails: string[];

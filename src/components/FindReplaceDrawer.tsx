@@ -188,6 +188,10 @@ export default function FindReplaceDrawer({
     }
     const sec = project.sections.find((s) => s.id === activeMatch.sectionId);
     if (!sec) return;
+    if (resolvedRole.role === 'SISWA' && sec.status === 'DISETUJUI') {
+      toast('Bagian yang sudah Disetujui terkunci dan tidak dapat diubah.');
+      return;
+    }
     const beforeHtml = sec.contentHtml;
     const res = replaceMatchInHtml(beforeHtml, query, replacement, activeMatch.indexInSection, options);
     if (!res.replaced) return;
@@ -200,7 +204,9 @@ export default function FindReplaceDrawer({
 
   const handleReplaceAll = () => {
     if (readOnly || !query || matches.length === 0) return;
-    const editableTargets = targetSections.filter((s) => !isAutoSection(s));
+    const editableTargets = targetSections.filter(
+      (s) => !isAutoSection(s) && !(resolvedRole.role === 'SISWA' && s.status === 'DISETUJUI'),
+    );
     const changes: { id: string; before: string; after: string; count: number }[] = [];
     let totalReplaced = 0;
 

@@ -27,19 +27,34 @@ export default function ImportDocxModal({
   onClose: () => void;
   onApply: (plan: DocxImportPlan) => void;
 }) {
-  const { project } = useProject();
+  const { project, resolvedRole } = useProject();
   const [items, setItems] = useState<DocxImportItem[]>([]);
   const [unmatchedTargetId, setUnmatchedTargetId] = useState('');
   const [unmatchedMode, setUnmatchedMode] = useState<ImportMode>('append');
   const [unmatchedOpen, setUnmatchedOpen] = useState(false);
 
+  const lockedIds = useMemo(
+    () =>
+      new Set(
+        resolvedRole.role === 'SISWA'
+          ? project.sections.filter((s) => s.status === 'DISETUJUI').map((s) => s.id)
+          : [],
+      ),
+    [project.sections, resolvedRole.role],
+  );
+
   useEffect(() => {
     if (!result) return;
-    setItems(result.items.map((it) => ({ ...it })));
+    setItems(
+      result.items.map((it) => ({
+        ...it,
+        selected: lockedIds.has(it.sectionId) ? false : it.selected,
+      })),
+    );
     setUnmatchedTargetId('');
     setUnmatchedMode('append');
     setUnmatchedOpen(result.items.length === 0 && Boolean(result.unmatchedHtml));
-  }, [result]);
+  }, [result, lockedIds]);
 
   const editableSections = useMemo(() => {
     const visible = visibleSections(project);
@@ -48,27 +63,29 @@ export default function ImportDocxModal({
       .map((s) => {
         const root = rootOf(visible, s);
         const label = root.id === s.id ? sectionLabel(s) : `${sectionLabel(root)} › ${sectionLabel(s)}`;
-        return { id: s.id, label };
+        return { id: s.id, label, locked: lockedIds.has(s.id) };
       });
-  }, [project]);
+  }, [project, lockedIds]);
 
-  const selectedItems = items.filter((i) => i.selected);
+  const selectedItems = items.filter((i) => i.selected && !lockedIds.has(i.sectionId));
   const selectedWords =
     selectedItems.reduce((sum, i) => sum + i.wordCount, 0) +
-    (unmatchedTargetId && result?.unmatchedWordCount ? result.unmatchedWordCount : 0);
+    (unmatchedTargetId && !lockedIds.has(unmatchedTargetId) && result?.unmatchedWordCount ? result.unmatchedWordCount : 0);
   const attachmentCount = result ? Object.keys(result.attachments).length : 0;
-  const canApply = selectedItems.length > 0 || Boolean(unmatchedTargetId && result?.unmatchedHtml);
+  const canApply = selectedItems.length > 0 || Boolean(unmatchedTargetId && !lockedIds.has(unmatchedTargetId) && result?.unmatchedHtml);
 
   const toggleItem = (sectionId: string) => {
+    if (lockedIds.has(sectionId)) return;
     setItems((prev) => prev.map((it) => (it.sectionId === sectionId ? { ...it, selected: !it.selected } : it)));
   };
 
   const setItemMode = (sectionId: string, mode: ImportMode) => {
+    if (lockedIds.has(sectionId)) return;
     setItems((prev) => prev.map((it) => (it.sectionId === sectionId ? { ...it, mode } : it)));
   };
 
   const toggleAll = (selected: boolean) => {
-    setItems((prev) => prev.map((it) => ({ ...it, selected })));
+    setItems((prev) => prev.map((it) => ({ ...it, selected: lockedIds.has(it.sectionId) ? false : selected })));
   };
 
   const handleApply = () => {
@@ -128,63 +145,76 @@ export default function ImportDocxModal({
               </div>
 
               <div className="space-y-1.5 max-h-[42vh] overflow-y-auto pr-1">
-                {items.map((item) => (
-                  <div
-                    key={item.sectionId}
-                    className={`rounded-xl border px-3 py-2.5 flex flex-wrap items-center gap-2.5 transition ${
-                      item.selected ? 'border-coffee/40 bg-paper' : 'border-warm bg-ivory/60 opacity-65'
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      className="h-4 w-4 rounded border-warm accent-coffee cursor-pointer shrink-0"
-                      checked={item.selected}
-                      onChange={() => toggleItem(item.sectionId)}
-                      aria-label={`Pilih ${item.sectionTitle}`}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="text-[10.5px] font-bold uppercase tracking-wider text-coffee truncate">
-                        {item.chapterLabel}
-                      </div>
-                      <div className="text-xs font-semibold text-ink truncate">{item.sectionTitle}</div>
-                      <div className="text-[11px] text-ink-muted flex flex-wrap items-center gap-1.5">
-                        <span>{item.wordCount.toLocaleString('id-ID')} kata</span>
-                        {item.hasExistingContent && (
-                          <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 text-[10px] font-semibold">
-                            Sudah berisi
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
+                {items.map((item) => {
+                  const isLocked = lockedIds.has(item.sectionId);
+                  return (
                     <div
-                      className="inline-flex shrink-0 p-0.5 rounded-lg bg-ivory border border-warm text-[11px] font-semibold"
-                      role="group"
-                      aria-label={`Mode impor untuk ${item.sectionTitle}`}
+                      key={item.sectionId}
+                      className={`rounded-xl border px-3 py-2.5 flex flex-wrap items-center gap-2.5 transition ${
+                        isLocked
+                          ? 'border-emerald-200 bg-emerald-50/60 opacity-75'
+                          : item.selected
+                            ? 'border-coffee/40 bg-paper'
+                            : 'border-warm bg-ivory/60 opacity-65'
+                      }`}
                     >
-                      <button
-                        type="button"
-                        disabled={!item.selected}
-                        onClick={() => setItemMode(item.sectionId, 'replace')}
-                        className={`px-2 py-1 rounded-md transition ${
-                          item.mode === 'replace' ? 'bg-coffee text-paper' : 'text-ink-muted hover:text-ink'
-                        }`}
+                      <input
+                        type="checkbox"
+                        className="h-4 w-4 rounded border-warm accent-coffee cursor-pointer shrink-0 disabled:cursor-not-allowed"
+                        checked={item.selected && !isLocked}
+                        disabled={isLocked}
+                        onChange={() => toggleItem(item.sectionId)}
+                        aria-label={`Pilih ${item.sectionTitle}`}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[10.5px] font-bold uppercase tracking-wider text-coffee truncate">
+                          {item.chapterLabel}
+                        </div>
+                        <div className="text-xs font-semibold text-ink truncate">{item.sectionTitle}</div>
+                        <div className="text-[11px] text-ink-muted flex flex-wrap items-center gap-1.5">
+                          <span>{item.wordCount.toLocaleString('id-ID')} kata</span>
+                          {item.hasExistingContent && (
+                            <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 text-[10px] font-semibold">
+                              Sudah berisi
+                            </span>
+                          )}
+                          {isLocked && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
+                              🔒 Disetujui (terkunci)
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div
+                        className="inline-flex shrink-0 p-0.5 rounded-lg bg-ivory border border-warm text-[11px] font-semibold"
+                        role="group"
+                        aria-label={`Mode impor untuk ${item.sectionTitle}`}
                       >
-                        Timpa
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!item.selected}
-                        onClick={() => setItemMode(item.sectionId, 'append')}
-                        className={`px-2 py-1 rounded-md transition ${
-                          item.mode === 'append' ? 'bg-coffee text-paper' : 'text-ink-muted hover:text-ink'
-                        }`}
-                      >
-                        Tambahkan
-                      </button>
+                        <button
+                          type="button"
+                          disabled={!item.selected || isLocked}
+                          onClick={() => setItemMode(item.sectionId, 'replace')}
+                          className={`px-2 py-1 rounded-md transition ${
+                            item.mode === 'replace' ? 'bg-coffee text-paper' : 'text-ink-muted hover:text-ink'
+                          }`}
+                        >
+                          Timpa
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!item.selected || isLocked}
+                          onClick={() => setItemMode(item.sectionId, 'append')}
+                          className={`px-2 py-1 rounded-md transition ${
+                            item.mode === 'append' ? 'bg-coffee text-paper' : 'text-ink-muted hover:text-ink'
+                          }`}
+                        >
+                          Tambahkan
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           ) : (
@@ -229,8 +259,9 @@ export default function ImportDocxModal({
                 >
                   <option value="">Masukkan ke bagian… (abaikan)</option>
                   {editableSections.map((s) => (
-                    <option key={s.id} value={s.id}>
+                    <option key={s.id} value={s.id} disabled={s.locked}>
                       {s.label}
+                      {s.locked ? ' (Disetujui — terkunci)' : ''}
                     </option>
                   ))}
                 </select>

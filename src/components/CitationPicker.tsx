@@ -1,16 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CslReference } from '../types/kti';
-import { formatBibAuthors, formatInTextAuthor, formatInTextCitation, type CiteMode } from '../utils/citationEngine';
+import {
+  SOURCE_TYPE_LABELS,
+  formatBibAuthors,
+  formatInTextAuthor,
+  formatInTextCitation,
+  inferSourceType,
+  type CiteMode,
+} from '../utils/citationEngine';
 import { Button, Modal, inputCls } from './ui';
-
-const TYPE_LABEL: Record<CslReference['type'], string> = {
-  'article-journal': 'Jurnal',
-  book: 'Buku',
-  chapter: 'Bab Buku',
-  'paper-conference': 'Prosiding',
-  webpage: 'Web',
-  thesis: 'Skripsi/Tesis',
-};
 
 export default function CitationPicker({
   open,
@@ -80,9 +78,12 @@ export default function CitationPicker({
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold text-coffee">
-                    {formatInTextAuthor(ref)} ({ref.year})
+                    {formatInTextAuthor(ref)}
+                    {ref.year ? ` (${ref.year})` : ''}
                   </span>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-paper border border-warm text-ink-muted">{TYPE_LABEL[ref.type]}</span>
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-paper border border-warm text-ink-muted">
+                    {SOURCE_TYPE_LABELS[inferSourceType(ref)]}
+                  </span>
                 </div>
                 <p className="text-xs text-ink font-medium line-clamp-2 mt-0.5">{ref.title}</p>
               </div>

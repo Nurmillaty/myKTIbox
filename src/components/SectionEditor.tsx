@@ -90,7 +90,8 @@ export default function SectionEditor({
   const isDualRole = canEdit && canReview;
   const [coordMode, setCoordMode] = useState<'edit' | 'review'>('edit');
   const isReviewMode = canReview && (!canEdit || coordMode === 'review');
-  const readOnly = !canEdit || isReviewMode;
+  const isLockedByApproval = resolvedRole.role === 'SISWA' && section.status === 'DISETUJUI';
+  const readOnly = !canEdit || isReviewMode || isLockedByApproval;
 
   const editorRef = useRef<HTMLDivElement>(null);
   const savedRange = useRef<Range | null>(null);
@@ -351,7 +352,10 @@ export default function SectionEditor({
   };
 
   const onPaste = (e: React.ClipboardEvent<HTMLDivElement>) => {
-    if (readOnly) return;
+    if (readOnly) {
+      e.preventDefault();
+      return;
+    }
     e.preventDefault();
     const ed = editorRef.current;
     if (!ed) return;
@@ -636,7 +640,11 @@ export default function SectionEditor({
   const root = rootOf(project.sections, section);
   const kind = sectionKind(section);
   const openRevs = project.revisions.filter((r) => r.sectionId === section.id && !r.resolved).length;
-  const statuses: SectionStatus[] = canReview ? ALL_STATUSES : canEdit ? STUDENT_STATUSES : [];
+  const statuses: SectionStatus[] = canReview
+    ? ALL_STATUSES
+    : canEdit && !isLockedByApproval
+      ? STUDENT_STATUSES
+      : [];
   const canRename = kind === 'sub' || kind === 'chapter' || kind === 'lampiran';
 
   const otherBabWords = useMemo(() => {
@@ -860,6 +868,20 @@ export default function SectionEditor({
             Ketik <kbd className="px-1.5 py-0.5 rounded bg-paper border border-warm font-mono text-ink font-semibold">@</kbd> untuk sitasi cepat
           </span>
           {tableBar}
+        </div>
+      ) : isLockedByApproval ? (
+        <div className="sticky top-0 z-10 px-4 py-2.5 bg-emerald-50 border-b border-emerald-300 text-xs text-emerald-900 flex flex-wrap items-center gap-2">
+          <span className="px-2 py-0.5 rounded-full bg-emerald-600 text-white font-bold text-[11px] shrink-0">
+            🔒 Disetujui
+          </span>
+          <span className="font-medium">
+            Bagian ini telah Disetujui oleh Pembimbing. Hubungi pembimbing untuk mengubah status ke Revisi jika diperlukan perubahan.
+          </span>
+          {onOpenFind && (
+            <Button variant="secondary" size="sm" className="ml-auto" onMouseDown={(e) => e.preventDefault()} onClick={onOpenFind}>
+              🔍 Cari
+            </Button>
+          )}
         </div>
       ) : isReviewMode ? (
         <div className="sticky top-0 z-10 px-4 py-2.5 bg-yellow-50 border-b border-yellow-300 text-xs text-yellow-900 flex flex-wrap items-center gap-2">

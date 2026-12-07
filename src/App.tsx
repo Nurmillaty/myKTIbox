@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ProjectProvider, editorLabel, useProject, type AccountPreset } from './state/ProjectContext';
 import { ToastProvider, Button, Field, inputCls, useToast, Modal } from './components/ui';
@@ -13,6 +13,8 @@ import LibraryDrawer from './components/LibraryDrawer';
 import RevisionDrawer from './components/RevisionDrawer';
 import FindReplaceDrawer from './components/FindReplaceDrawer';
 import ImportDocxModal, { type DocxImportPlan } from './components/ImportDocxModal';
+import ReadinessAuditModal, { auditProjectReadiness } from './components/ReadinessAuditModal';
+import QuickStartModal from './components/QuickStartModal';
 import PreviewPane, { A4Page } from './components/PreviewPane';
 import { compileTwoPass, type CompileResult, type CompiledPage } from './compiler/paginate';
 import { getStorageAdapter } from './services/storage';
@@ -88,6 +90,8 @@ function Studio() {
   const [findShowReplace, setFindShowReplace] = useState(false);
   const [findTarget, setFindTarget] = useState<FindHighlightTarget | null>(null);
   const [editorReadOnly, setEditorReadOnly] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
 
@@ -117,6 +121,7 @@ function Studio() {
   const visible = visibleSections(project);
   const section = visible.find((s) => s.id === selectedId) || visible.find((s) => s.id === 'bab-1') || visible[0];
   const openRevs = project.revisions.filter((r) => !r.resolved).length;
+  const auditReport = useMemo(() => auditProjectReadiness(project), [project]);
   const showGroupSwitcher = projects.length > 1 || isCoordinator;
   const effectiveView: View = view === 'split' && !isDesktop ? 'edit' : view;
   const showPreview = effectiveView === 'preview' || effectiveView === 'split';
@@ -237,6 +242,7 @@ function Studio() {
   }, [saveError, toast]);
 
   const print = async () => {
+    toast('Tips Cetak PDF: Pilih ukuran kertas A4, atur Margin ke Tidak Ada (None), dan matikan Header & Footer browser.', 5500);
     await flushEditor();
     const res = await compile();
     if (!res) return;
@@ -263,12 +269,25 @@ function Studio() {
     if (!printPages) return;
     const root = document.getElementById('print-root')!;
     const imgs = Array.from(root.querySelectorAll('img'));
+    let cancelled = false;
+    let printTimer: number | undefined;
+    let cleanupTimer: number | undefined;
+    const done = () => setPrintPages(null);
     Promise.all(imgs.map((i) => (i.complete ? null : new Promise((r) => i.addEventListener('load', r, { once: true }))))).then(() => {
-      const done = () => setPrintPages(null);
-      window.addEventListener('afterprint', done, { once: true });
-      window.print();
-      window.setTimeout(() => window.removeEventListener('afterprint', done), 60000);
+      if (cancelled) return;
+      printTimer = window.setTimeout(() => {
+        if (cancelled) return;
+        window.addEventListener('afterprint', done, { once: true });
+        window.print();
+        cleanupTimer = window.setTimeout(() => window.removeEventListener('afterprint', done), 60000);
+      }, 300);
     });
+    return () => {
+      cancelled = true;
+      if (printTimer !== undefined) window.clearTimeout(printTimer);
+      if (cleanupTimer !== undefined) window.clearTimeout(cleanupTimer);
+      window.removeEventListener('afterprint', done);
+    };
   }, [printPages]);
 
   /* ---------- Account Simulator (Demo fallback only) & Join-by-code ---------- */
@@ -368,19 +387,31 @@ function Studio() {
   };
 
   const handleApplyDocxImport = (plan: DocxImportPlan) => {
-    const entries: DocxApplyEntry[] = plan.items.map((it) => ({
+    const rawEntries: DocxApplyEntry[] = plan.items.map((it) => ({
       sectionId: it.sectionId,
       html: it.html,
       mode: it.mode,
     }));
     if (plan.unmatchedTargetId && docxImportResult?.unmatchedHtml) {
-      entries.push({
+      rawEntries.push({
         sectionId: plan.unmatchedTargetId,
         html: docxImportResult.unmatchedHtml,
         mode: plan.unmatchedMode,
       });
     }
-    if (!entries.length) return;
+    const lockedSet = new Set(
+      resolvedRole.role === 'SISWA'
+        ? projectRef.current.sections.filter((s) => s.status === 'DISETUJUI').map((s) => s.id)
+        : [],
+    );
+    const entries = rawEntries.filter((e) => !lockedSet.has(e.sectionId));
+    if (!entries.length) {
+      if (rawEntries.length > 0) {
+        toast('Bagian yang dipilih sudah Disetujui dan terkunci bagi Siswa.');
+      }
+      setDocxImportResult(null);
+      return;
+    }
     update((p) => applyDocxImport(p, entries, plan.attachments, editorLabel(resolvedRole)));
     setImportNonce((n) => n + 1);
     setDocxImportResult(null);
@@ -636,7 +667,7 @@ function Studio() {
               ))}
             </div>
 
-            {/* Paired export bar: PDF + native .docx */}
+            {/* Paired export bar: PDF + native .docx + Cek Kelengkapan */}
             <div className="hidden sm:inline-flex shrink-0 whitespace-nowrap items-center rounded-xl border border-coffee/30 bg-paper overflow-hidden shadow-sm">
               <button
                 type="button"
@@ -658,6 +689,36 @@ function Studio() {
               </button>
             </div>
 
+            <Button
+              size="sm"
+              onClick={() => setAuditOpen(true)}
+              className="hidden sm:inline-flex shrink-0 whitespace-nowrap"
+              title="Periksa kelengkapan naskah sebelum pengumpulan"
+            >
+              <span aria-hidden="true">✓</span>
+              <span className="hidden min-[1180px]:inline">Cek Kelengkapan</span>
+              <span className="min-[1180px]:hidden">Cek</span>
+              {auditReport.totalIssues > 0 && (
+                <span
+                  className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                    auditReport.mustFix.length > 0 ? 'bg-red-600 text-white' : 'bg-amber-400 text-amber-950'
+                  }`}
+                >
+                  {auditReport.totalIssues}
+                </span>
+              )}
+            </Button>
+
+            <button
+              type="button"
+              onClick={() => setHelpOpen(true)}
+              title="Panduan Cepat & Pintasan"
+              aria-label="Panduan Cepat & Pintasan"
+              className="w-9 h-9 shrink-0 rounded-xl border border-warm bg-paper font-bold text-sm text-coffee hover:bg-coffee-light transition"
+            >
+              ?
+            </button>
+
             <div className="relative shrink-0">
               <button type="button" className="w-9 h-9 shrink-0 rounded-xl border border-warm bg-paper font-bold" onClick={() => setMenuOpen((v) => !v)} aria-label="Menu">
                 ⋯
@@ -668,6 +729,8 @@ function Studio() {
                     ['Daftar Kelompok KTI', () => setGroupsOpen(true)],
                     ['Identitas Penelitian', () => setMetaOpen(true)],
                     ['Kelola Pustaka', () => setLibOpen(true)],
+                    [`Cek Kelengkapan${auditReport.totalIssues > 0 ? ` (${auditReport.totalIssues})` : ''}`, () => setAuditOpen(true)],
+                    ['Panduan Cepat & Pintasan', () => setHelpOpen(true)],
                     ['Gabung dengan Kode…', () => { setJoinErr(null); setJoinOpen(true); }],
                     ['Cetak / Simpan PDF', print],
                     ['Simpan .docx (Word)', exportDocx],
@@ -913,7 +976,13 @@ function Studio() {
         focusNonce={findFocusNonce}
         showReplaceInitial={findShowReplace}
         activeSectionId={section?.id ?? ''}
-        readOnly={!resolvedRole.canEditContent || (section ? !isAutoSection(section) && sectionKind(section) !== 'abstrak' && editorReadOnly : false)}
+        readOnly={
+          !resolvedRole.canEditContent ||
+          (section
+            ? (resolvedRole.role === 'SISWA' && section.status === 'DISETUJUI') ||
+              (!isAutoSection(section) && sectionKind(section) !== 'abstrak' && editorReadOnly)
+            : false)
+        }
         onClose={() => setFindOpen(false)}
         onSelectSection={select}
         onHighlight={setFindTarget}
@@ -924,6 +993,20 @@ function Studio() {
         onClose={() => setDocxImportResult(null)}
         onApply={handleApplyDocxImport}
       />
+      <ReadinessAuditModal
+        open={auditOpen}
+        report={auditReport}
+        compiling={compiling}
+        exportingDocx={exportingDocx}
+        onClose={() => setAuditOpen(false)}
+        onJumpSection={select}
+        onJumpRevision={goToRevision}
+        onOpenLibrary={() => setLibOpen(true)}
+        onOpenMetadata={() => setMetaOpen(true)}
+        onExportDocx={exportDocx}
+        onPrint={print}
+      />
+      <QuickStartModal open={helpOpen} onClose={() => setHelpOpen(false)} />
 
       <Modal
         open={joinOpen}

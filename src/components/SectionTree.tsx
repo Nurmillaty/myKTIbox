@@ -115,20 +115,22 @@ export default function SectionTree({ selectedId, onSelect }: { selectedId: stri
               >
                 ↓
               </button>
-              <button
-                type="button"
-                title="Hapus bagian"
-                className="w-5 h-5 text-[11px] rounded hover:bg-red-500/20"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (!window.confirm(`Hapus “${sectionLabel(s)}” beserta isinya?`)) return;
-                  update((p) => removeSub(p, s.id));
-                  if (selected) onSelect(s.parentId || 'bab-1');
-                  toast('Bagian dihapus');
-                }}
-              >
-                ✕
-              </button>
+              {!(resolvedRole.role === 'SISWA' && s.status === 'DISETUJUI') && (
+                <button
+                  type="button"
+                  title="Hapus bagian"
+                  className="w-5 h-5 text-[11px] rounded hover:bg-red-500/20"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (!window.confirm(`Hapus “${sectionLabel(s)}” beserta isinya?`)) return;
+                    update((p) => removeSub(p, s.id));
+                    if (selected) onSelect(s.parentId || 'bab-1');
+                    toast('Bagian dihapus');
+                  }}
+                >
+                  ✕
+                </button>
+              )}
             </span>
           )}
         </div>

@@ -6,9 +6,91 @@ import { useState } from 'react';
 import type { KtiProject } from '../types/kti';
 import { resolveUserRole } from '../services/storage';
 import { useProject } from '../state/ProjectContext';
-import { copyText } from '../utils/html';
-import { chapterProgress, sectionKind, visibleSections } from '../utils/tree';
+import { copyText, parseInert, toRomanUpper } from '../utils/html';
+import { ID, chapterProgress, descendantsOf, sectionKind, visibleSections } from '../utils/tree';
 import { Button, Drawer, Modal, useToast } from './ui';
+
+function hasSectionContent(html: string): boolean {
+  if (!html || !html.trim()) return false;
+  const body = parseInert(html);
+  if ((body.textContent || '').trim()) return true;
+  return Boolean(body.querySelector('img, table, figure, .katex-inline, .katex-block, blockquote, .transcript-line'));
+}
+
+type ChapterDotState = 'approved' | 'in_progress' | 'empty';
+
+function chapterBadgeState(
+  project: KtiProject,
+  babNum: number,
+): { state: ChapterDotState; approved: number; total: number } {
+  const babId = ID.bab(babNum);
+  const chapterNode = project.sections.find((s) => s.id === babId);
+  const desc = descendantsOf(project.sections, babId);
+  const parentIds = new Set(desc.map((s) => s.parentId));
+  const leaves = desc.filter((s) => !parentIds.has(s.id));
+  const targets = leaves.length > 0 ? leaves : chapterNode ? [chapterNode] : [];
+
+  const approved = targets.filter((s) => s.status === 'DISETUJUI').length;
+  const total = targets.length;
+
+  if (total > 0 && approved === total) {
+    return { state: 'approved', approved, total };
+  }
+
+  const allNodes = chapterNode ? [chapterNode, ...desc] : desc;
+  const hasProgress = allNodes.some(
+    (s) =>
+      hasSectionContent(s.contentHtml) ||
+      s.status === 'MENUNGGU_REVIEW' ||
+      s.status === 'REVISI' ||
+      s.status === 'DISETUJUI',
+  );
+
+  return { state: hasProgress ? 'in_progress' : 'empty', approved, total };
+}
+
+function getProjectLastActiveIso(project: KtiProject): string | null {
+  const candidates = [
+    project.updatedAt || '',
+    ...project.sections.map((s) => s.updatedAt || ''),
+    ...project.revisions.map((r) => r.createdAt || ''),
+  ].filter((t) => Boolean(t) && !Number.isNaN(Date.parse(t)));
+
+  if (!candidates.length) return null;
+  return candidates.reduce((latest, cur) => (Date.parse(cur) > Date.parse(latest) ? cur : latest));
+}
+
+function formatRelativeActivity(iso: string | null): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'Aktif baru saja';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `Aktif ${diffMin} menit lalu`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `Aktif ${diffHour} jam lalu`;
+  const diffDay = Math.floor(diffHour / 24);
+  return `Aktif ${diffDay} hari lalu`;
+}
+
+const CHAPTER_DOT_STYLE: Record<ChapterDotState, { badge: string; dot: string; label: string }> = {
+  approved: {
+    badge: 'bg-emerald-50 text-emerald-900 border-emerald-300',
+    dot: 'bg-emerald-500',
+    label: 'Semua sub-bab Disetujui',
+  },
+  in_progress: {
+    badge: 'bg-amber-50 text-amber-900 border-amber-300',
+    dot: 'bg-amber-500',
+    label: 'Sedang dikerjakan / review / revisi',
+  },
+  empty: {
+    badge: 'bg-stone-100 text-stone-500 border-stone-200',
+    dot: 'bg-stone-400',
+    label: 'Belum diisi',
+  },
+};
 
 function projectApprovalProgress(project: KtiProject): { approved: number; total: number } {
   const chapters = visibleSections(project).filter((s) => sectionKind(s) === 'chapter');
@@ -160,6 +242,9 @@ export default function GroupSwitcherDrawer({
               .filter(Boolean)
               .join(', ');
             const roleForProject = resolveUserRole(activeEmail, p, coordinatorEmails);
+            const lastActiveIso = getProjectLastActiveIso(p);
+            const lastActiveLabel = formatRelativeActivity(lastActiveIso);
+            const isProposal = p.metadata.docKind === 'PROPOSAL';
 
             return (
               <div
@@ -252,11 +337,52 @@ export default function GroupSwitcherDrawer({
                   </span>
                 </div>
 
-                <div className="flex items-center justify-between gap-2 text-[11px]">
-                  <span className="px-1.5 py-0.5 rounded bg-ivory border border-warm text-[10px] font-semibold text-ink-muted">
-                    {p.metadata.docKind === 'PROPOSAL' ? 'PROPOSAL' : 'LAPORAN HASIL'}
-                  </span>
-                  <span className="font-semibold text-ink">
+                <div className="flex flex-wrap items-center gap-1">
+                  {[1, 2, 3, 4, 5].map((n) => {
+                    const info = chapterBadgeState(p, n);
+                    const style = CHAPTER_DOT_STYLE[info.state];
+                    const hiddenInProposal = isProposal && n > 3;
+                    const roman = toRomanUpper(n);
+                    const title = hiddenInProposal
+                      ? `BAB ${roman} (${style.label} · disembunyikan di mode Proposal)`
+                      : `BAB ${roman}: ${info.approved}/${info.total} disetujui · ${style.label}`;
+                    return (
+                      <span
+                        key={n}
+                        title={title}
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-semibold ${style.badge} ${
+                          hiddenInProposal ? 'opacity-45' : ''
+                        }`}
+                      >
+                        <span className={`w-1.5 h-1.5 rounded-full ${style.dot}`} />
+                        BAB {roman}
+                      </span>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center justify-between gap-2 text-[11px] flex-wrap">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="px-1.5 py-0.5 rounded bg-ivory border border-warm text-[10px] font-semibold text-ink-muted shrink-0">
+                      {isProposal ? 'PROPOSAL' : 'LAPORAN HASIL'}
+                    </span>
+                    {lastActiveLabel && (
+                      <span
+                        className="text-[10.5px] text-ink-muted truncate"
+                        title={
+                          lastActiveIso
+                            ? `Terakhir diubah: ${new Date(lastActiveIso).toLocaleString('id-ID', {
+                                dateStyle: 'medium',
+                                timeStyle: 'short',
+                              })}`
+                            : undefined
+                        }
+                      >
+                        {lastActiveLabel}
+                      </span>
+                    )}
+                  </div>
+                  <span className="font-semibold text-ink shrink-0">
                     {prog.approved}/{prog.total} disetujui
                   </span>
                 </div>

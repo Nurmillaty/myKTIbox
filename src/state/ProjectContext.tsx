@@ -523,7 +523,8 @@ export function ProjectProvider({ children }: { children: ReactNode }) {
     dirtyRef.current = true;
     setProject((prev) => {
       if (!prev) return prev;
-      const next = fn(prev);
+      const rawNext = fn(prev);
+      const next = rawNext === prev ? prev : { ...rawNext, updatedAt: new Date().toISOString() };
       // Detect local section content edit as a belt-and-suspenders guard alongside notifyLocalKeystroke.
       for (const nextSec of next.sections) {
         const prevSec = prev.sections.find((s) => s.id === nextSec.id);

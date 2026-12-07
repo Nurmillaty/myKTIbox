@@ -345,8 +345,18 @@ export function validateProject(data: unknown): KtiProject {
   const advisor1Honorific = inferHonorific(meta.advisor1Honorific, meta.advisor1Name, 'Ustadz');
   const advisor2Honorific = inferHonorific(meta.advisor2Honorific, meta.advisor2Name, 'Ustadzah');
 
+  const timestampCandidates = [
+    typeof project.updatedAt === 'string' ? project.updatedAt : '',
+    ...project.sections.map((s) => (typeof s.updatedAt === 'string' ? s.updatedAt : '')),
+    ...project.revisions.map((r) => (typeof r.createdAt === 'string' ? r.createdAt : '')),
+  ].filter((t) => Boolean(t) && !Number.isNaN(Date.parse(t)));
+  const updatedAt = timestampCandidates.length
+    ? timestampCandidates.reduce((latest, cur) => (Date.parse(cur) > Date.parse(latest) ? cur : latest))
+    : undefined;
+
   return {
     ...project,
+    ...(updatedAt ? { updatedAt } : {}),
     metadata: {
       ...meta,
       advisorCode,

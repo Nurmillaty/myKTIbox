@@ -5,15 +5,15 @@ import type { SectionStatus } from '../types/kti';
 /* Toast                                                               */
 /* ------------------------------------------------------------------ */
 
-const ToastCtx = createContext<(msg: string) => void>(() => {});
+const ToastCtx = createContext<(msg: string, durationMs?: number) => void>(() => {});
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [msg, setMsg] = useState<string | null>(null);
   const timer = useRef<number>();
-  const show = useCallback((m: string) => {
+  const show = useCallback((m: string, durationMs = 2600) => {
     setMsg(m);
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setMsg(null), 2600);
+    timer.current = window.setTimeout(() => setMsg(null), durationMs);
   }, []);
   return (
     <ToastCtx.Provider value={show}>

@@ -12,10 +12,25 @@
  * Everything here is pure TypeScript (no DOM access) so it can be unit-tested
  * or reused by a future server/Firestore function.
  */
-import type { CslAuthor, CslReference } from '../types/kti';
+import type { CslAuthor, CslReference, ReferenceSourceType } from '../types/kti';
 
 export type CiteMode = 'narrative' | 'parenthetical';
 export type CslType = CslReference['type'];
+
+export const SOURCE_TYPE_LABELS: Record<ReferenceSourceType, string> = {
+  book: 'Buku',
+  journal: 'Artikel Jurnal',
+  scripture: "Al-Qur'an / Hadis",
+  regulation: 'Peraturan / Dokumen',
+  web: 'Situs Web',
+};
+
+export function inferSourceType(ref: Pick<CslReference, 'type' | 'sourceType'>): ReferenceSourceType {
+  if (ref.sourceType) return ref.sourceType;
+  if (ref.type === 'article-journal' || ref.type === 'paper-conference') return 'journal';
+  if (ref.type === 'webpage') return 'web';
+  return 'book';
+}
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
@@ -44,9 +59,16 @@ function authorShort(a: CslAuthor): string {
 }
 
 /** 1 penulis: Nama · 2 penulis: Nama1 dan Nama2 · 3+ penulis: Nama1 dkk. */
-export function formatInTextAuthor(ref: Pick<CslReference, 'authors'>): string {
+export function formatInTextAuthor(
+  ref: Pick<CslReference, 'authors'> & Partial<Pick<CslReference, 'sourceType' | 'title' | 'containerTitle'>>,
+): string {
   const authors = ref.authors || [];
-  if (authors.length === 0) return 'Anonim';
+  if (authors.length === 0) {
+    if (ref.sourceType === 'scripture') {
+      return (ref.containerTitle || ref.title || "Al-Qur'an").trim();
+    }
+    return 'Anonim';
+  }
   if (authors.length === 1) return authorShort(authors[0]);
   if (authors.length === 2) return `${authorShort(authors[0])} dan ${authorShort(authors[1])}`;
   return `${authorShort(authors[0])} dkk.`;
@@ -57,9 +79,31 @@ export function formatInTextAuthor(ref: Pick<CslReference, 'authors'>): string {
  * Kurung   → (Frederick, 2007)         / (Frederick, 2007, hlm. 12)
  */
 export function formatInTextCitation(ref: CslReference, mode: CiteMode, page?: string): string {
-  const authorPart = formatInTextAuthor(ref);
-  const year = ref.year || 't.t.';
   const loc = page !== undefined && page !== null ? `, hlm. ${page}` : '';
+  const hasAuthors = (ref.authors || []).length > 0;
+  const rawYear = (ref.year || '').trim();
+  const hasYear = Boolean(rawYear && rawYear !== 't.t.');
+
+  if (ref.sourceType === 'scripture') {
+    if (!hasAuthors) {
+      const label = (ref.containerTitle || ref.title || "Al-Qur'an").trim();
+      if (hasYear) {
+        return mode === 'parenthetical' ? `(${label}, ${rawYear}${loc})` : `${label} (${rawYear}${loc})`;
+      }
+      if (mode === 'parenthetical') return `(${label}${loc})`;
+      return loc ? `${label} (${loc.replace(/^,\s*/, '')})` : label;
+    }
+    const authorPart = formatInTextAuthor(ref);
+    if (!hasYear) {
+      const detail = (ref.containerTitle || '').trim();
+      if (mode === 'parenthetical') return `(${authorPart}${detail ? `, ${detail}` : ''}${loc})`;
+      const inner = [detail, loc ? loc.replace(/^,\s*/, '') : ''].filter(Boolean).join(', ');
+      return inner ? `${authorPart} (${inner})` : authorPart;
+    }
+  }
+
+  const authorPart = formatInTextAuthor(ref);
+  const year = rawYear || 't.t.';
   if (mode === 'parenthetical') return `(${authorPart}, ${year}${loc})`;
   return `${authorPart} (${year}${loc})`;
 }
@@ -160,14 +204,45 @@ function publisherPart(ref: CslReference): string {
 
 /** Indonesian APA (7th ed. adaptation) entry as safe HTML. */
 export function formatDaftarPustakaHTML(ref: CslReference): string {
+  const hasAuthors = (ref.authors || []).length > 0;
+  const rawYear = (ref.year || '').trim();
+  const hasYear = Boolean(rawYear && rawYear !== 't.t.');
   const authorStr = formatBibAuthors(ref);
-  const year = escapeHTML(ref.year || 't.t.');
+  const year = escapeHTML(rawYear || 't.t.');
   const title = escapeHTML(ref.title || 'Tanpa Judul');
   const container = ref.containerTitle ? escapeHTML(ref.containerTitle) : '';
   const pages = ref.page ? escapeHTML(ref.page.replace(/-+/g, '–')) : '';
   const head = `${authorStr} (${year}).`;
 
-  switch (ref.type) {
+  const st = ref.sourceType;
+  if (st === 'scripture') {
+    const authorPart = hasAuthors ? authorStr : '';
+    const yearPart = hasYear ? `(${escapeHTML(rawYear)}).` : '';
+    const prefix = [authorPart, yearPart].filter(Boolean).join(' ');
+    if (container) {
+      if (prefix) {
+        return `${prefix} <em>${title}</em> (${container}).${publisherPart(ref)}${linkPart(ref)}`;
+      }
+      return `<em>${endDot(title)}</em> ${endDot(container)}${publisherPart(ref)}${linkPart(ref)}`;
+    }
+    return `${prefix ? `${prefix} ` : ''}<em>${endDot(title)}</em>${publisherPart(ref)}${linkPart(ref)}`;
+  }
+
+  if (st === 'regulation') {
+    const docNum = container ? ` ${endDot(container)}` : '';
+    return `${head} <em>${endDot(title)}</em>${docNum}${publisherPart(ref)}${linkPart(ref)}`;
+  }
+
+  const effectiveType: CslReference['type'] =
+    st === 'journal'
+      ? 'article-journal'
+      : st === 'web'
+        ? 'webpage'
+        : st === 'book' && ref.type === 'article-journal'
+          ? 'book'
+          : ref.type;
+
+  switch (effectiveType) {
     case 'article-journal': {
       if (!container) return `${head} <em>${endDot(title)}</em>${publisherPart(ref)}${linkPart(ref)}`;
       const vol = ref.volume
@@ -214,7 +289,7 @@ export function formatDaftarPustakaPlainText(ref: CslReference): string {
 
 export function getSortKey(ref: CslReference): string {
   const authors = ref.authors || [];
-  if (authors.length === 0) return 'zzz';
+  if (authors.length === 0) return (ref.title || ref.containerTitle || 'zzz').toLowerCase();
   return (authors[0].family || authors[0].literal || 'zzz').toLowerCase();
 }
 
@@ -637,7 +712,13 @@ interface CrossrefMessage {
 export async function fetchCrossrefByDoi(rawDoi: string, signal?: AbortSignal): Promise<CslReference> {
   const doi = normalizeDoi(rawDoi);
   if (!doi) throw new Error('DOI kosong.');
-  const res = await fetch(`https://api.crossref.org/works/${encodeURIComponent(doi)}`, { signal });
+  let res: Response;
+  try {
+    res = await fetch(`https://api.crossref.org/works/${encodeURIComponent(doi)}`, { signal });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    throw new Error('Tidak dapat terhubung ke layanan Crossref. Periksa koneksi internet Anda lalu coba lagi.');
+  }
   if (!res.ok) throw new Error(res.status === 404 ? 'DOI tidak ditemukan di Crossref.' : `HTTP ${res.status}`);
   const payload = (await res.json()) as { message: CrossrefMessage };
   const msg = payload.message;
@@ -650,6 +731,7 @@ export async function fetchCrossrefByDoi(rawDoi: string, signal?: AbortSignal): 
   return {
     id: uid('doi'),
     type,
+    sourceType: inferSourceType({ type }),
     authors: authors.length ? authors : [ANON],
     year: parts && parts[0] ? String(parts[0]) : 't.t.',
     title: (title || 'Tanpa Judul').replace(/<[^>]+>/g, ''),
@@ -660,6 +742,7 @@ export async function fetchCrossrefByDoi(rawDoi: string, signal?: AbortSignal): 
     publisher: type === 'article-journal' ? undefined : msg.publisher || undefined,
     publisherPlace: type === 'article-journal' ? undefined : msg['publisher-location'] || undefined,
     doi,
+    url: msg.URL || undefined,
   };
 }
 
@@ -841,6 +924,7 @@ export const SAMPLE_REFERENCES: CslReference[] = [
   {
     id: 'ref_kemenag2019',
     type: 'book',
+    sourceType: 'scripture',
     authors: [{ family: 'Kementerian Agama RI', literal: 'Kementerian Agama RI' }],
     year: '2019',
     title: "Al-Qur'an dan Terjemahannya",

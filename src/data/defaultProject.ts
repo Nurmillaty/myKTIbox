@@ -143,6 +143,7 @@ export function createDefaultProject(withSamples = true): KtiProject {
   const project: KtiProject = {
     id: uid('kti'),
     schemaVersion: 1,
+    updatedAt: nowIso(),
     metadata: meta,
     advisorEmails: [meta.advisor1Email, meta.advisor2Email].filter(Boolean),
     studentEmails: meta.authors.map((a) => (a.email || '').trim().toLowerCase()).filter(Boolean),

@@ -3,10 +3,11 @@
  * manual entry, searchable library list, and copyable Daftar Pustaka.
  */
 import { useMemo, useRef, useState } from 'react';
-import type { CslReference } from '../types/kti';
+import type { CslReference, ReferenceSourceType } from '../types/kti';
 import { useProject } from '../state/ProjectContext';
 import { addReferences, removeReference, setZoteroConfig, upsertReference } from '../state/projectOps';
 import {
+  SOURCE_TYPE_LABELS,
   authorsToLines,
   compileBibliography,
   fetchCrossrefByDoi,
@@ -14,6 +15,7 @@ import {
   formatDaftarPustakaHTML,
   formatDaftarPustakaPlainText,
   formatInTextAuthor,
+  inferSourceType,
   mergeReferences,
   parseAuthorLines,
   parseReferenceFile,
@@ -25,16 +27,35 @@ import { Button, Drawer, Field, inputCls, useToast } from './ui';
 type Msg = { text: string; tone: 'info' | 'ok' | 'err' } | null;
 const toneCls = { info: 'text-coffee', ok: 'text-emerald-700 font-semibold', err: 'text-red-700 font-semibold' };
 
-const TYPES: [CslReference['type'], string][] = [
-  ['article-journal', 'Artikel jurnal'],
-  ['book', 'Buku / laporan'],
-  ['chapter', 'Bab dalam buku'],
-  ['paper-conference', 'Prosiding'],
-  ['thesis', 'Skripsi / tesis'],
-  ['webpage', 'Halaman web'],
+const SOURCE_TYPES: { value: ReferenceSourceType; label: string; cslType: CslReference['type'] }[] = [
+  { value: 'book', label: 'Buku', cslType: 'book' },
+  { value: 'journal', label: 'Artikel Jurnal', cslType: 'article-journal' },
+  { value: 'scripture', label: "Al-Qur'an / Hadis", cslType: 'book' },
+  { value: 'regulation', label: 'Peraturan / Dokumen', cslType: 'book' },
+  { value: 'web', label: 'Situs Web', cslType: 'webpage' },
 ];
 
-const emptyRef = (): CslReference => ({ id: uid('man'), type: 'article-journal', title: '', authors: [], year: '' });
+const emptyRef = (): CslReference => ({
+  id: uid('man'),
+  type: 'article-journal',
+  sourceType: 'journal',
+  title: '',
+  authors: [],
+  year: '',
+});
+
+function parseRegulationAuthors(text: string): CslReference['authors'] {
+  return text
+    .split(/\n|;/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => {
+      if (l.includes(',') || /^\{.+\}$/.test(l) || l.startsWith('=')) {
+        return parseAuthorLines(l)[0];
+      }
+      return { family: l, literal: l };
+    });
+}
 
 export default function LibraryDrawer({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { project, update } = useProject();
@@ -52,6 +73,9 @@ export default function LibraryDrawer({ open, onClose }: { open: boolean; onClos
   const [q, setQ] = useState('');
   const [form, setForm] = useState<CslReference | null>(null);
   const [authorText, setAuthorText] = useState('');
+  const [formDoi, setFormDoi] = useState('');
+  const [formDoiMsg, setFormDoiMsg] = useState<Msg>(null);
+  const [formDoiBusy, setFormDoiBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const cited = useMemo(() => collectCitedIds(project), [project]);
@@ -155,21 +179,78 @@ export default function LibraryDrawer({ open, onClose }: { open: boolean; onClos
   };
 
   const openForm = (r?: CslReference) => {
-    const ref = r ? { ...r } : emptyRef();
+    const ref = r ? { ...r, sourceType: inferSourceType(r) } : emptyRef();
     setForm(ref);
     setAuthorText(authorsToLines(ref.authors));
+    setFormDoi(ref.doi || '');
+    setFormDoiMsg(null);
+  };
+
+  const buildCleanRef = (draft: CslReference, rawAuthors: string): CslReference => {
+    const st = inferSourceType(draft);
+    const authors = st === 'regulation' ? parseRegulationAuthors(rawAuthors) : parseAuthorLines(rawAuthors);
+    const fallbackAuthors = st === 'scripture' ? authors : authors.length ? authors : [{ family: 'Anonim', literal: 'Anonim' }];
+    const rawYear = (draft.year || '').trim();
+    const year = st === 'scripture' ? rawYear : rawYear || 't.t.';
+    return Object.fromEntries(
+      Object.entries({
+        ...draft,
+        sourceType: st,
+        authors: fallbackAuthors,
+        year,
+      }).filter(([k, v]) => (k === 'authors' ? true : k === 'year' && st === 'scripture' ? true : v !== '' && v !== undefined)),
+    ) as unknown as CslReference;
+  };
+
+  const lookupFormDoi = async () => {
+    if (!form) return;
+    if (!formDoi.trim()) {
+      setFormDoiMsg({ text: 'Masukkan nomor DOI terlebih dahulu (mis. 10.1016/j.compedu.2024...).', tone: 'err' });
+      return;
+    }
+    setFormDoiBusy(true);
+    setFormDoiMsg({ text: 'Mengambil metadata dari Crossref…', tone: 'info' });
+    try {
+      const fetched = await fetchCrossrefByDoi(formDoi);
+      setForm((prev) =>
+        prev
+          ? {
+              ...prev,
+              type: fetched.type,
+              sourceType: inferSourceType(fetched),
+              title: fetched.title || prev.title,
+              authors: fetched.authors,
+              year: fetched.year !== 't.t.' ? fetched.year : prev.year,
+              containerTitle: fetched.containerTitle || '',
+              volume: fetched.volume || '',
+              issue: fetched.issue || '',
+              page: fetched.page || '',
+              publisher: fetched.publisher || '',
+              publisherPlace: fetched.publisherPlace || '',
+              doi: fetched.doi || formDoi.trim(),
+              url: fetched.url || prev.url || '',
+            }
+          : prev,
+      );
+      setAuthorText(authorsToLines(fetched.authors));
+      if (fetched.doi) setFormDoi(fetched.doi);
+      setFormDoiMsg({
+        text: `Data diisi otomatis: ${formatInTextAuthor(fetched)} (${fetched.year}). Periksa lalu klik Simpan.`,
+        tone: 'ok',
+      });
+    } catch (e) {
+      setFormDoiMsg({ text: (e as Error).message || 'Gagal mengambil data DOI.', tone: 'err' });
+    } finally {
+      setFormDoiBusy(false);
+    }
   };
 
   const saveForm = () => {
     if (!form || !form.title.trim()) return;
-    const authors = parseAuthorLines(authorText);
-    const clean: CslReference = Object.fromEntries(
-      Object.entries({ ...form, authors: authors.length ? authors : [{ family: 'Anonim', literal: 'Anonim' }], year: form.year.trim() || 't.t.' }).filter(
-        ([, v]) => v !== '' && v !== undefined,
-      ),
-    ) as unknown as CslReference;
+    const clean = buildCleanRef(form, authorText);
     update((p) => upsertReference(p, clean));
     setForm(null);
+    setFormDoiMsg(null);
     toast('Referensi disimpan');
   };
 
@@ -260,51 +341,222 @@ export default function LibraryDrawer({ open, onClose }: { open: boolean; onClos
 
         {/* Manual form */}
         {form ? (
-          <div className="p-3.5 rounded-2xl bg-white border-2 border-coffee/40 space-y-3">
-            <h3 className="text-sm font-bold">{project.references.some((r) => r.id === form.id) ? 'Edit Referensi' : 'Referensi Manual'}</h3>
-            <Field label="Jenis sumber">
-              <select className={inputCls} value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value as CslReference['type'] })}>
-                {TYPES.map(([v, l]) => (
-                  <option key={v} value={v}>
-                    {l}
-                  </option>
-                ))}
-              </select>
-            </Field>
-            <Field label="Penulis (satu per baris)" hint="Format “Nama Belakang, Nama Depan”. Untuk lembaga tulis dalam kurung kurawal: {Kementerian Agama RI}">
-              <textarea rows={3} className={inputCls} value={authorText} onChange={(e) => setAuthorText(e.target.value)} placeholder={'Rahmawati, Dewi\nSantoso, Budi'} />
-            </Field>
-            <div className="grid grid-cols-[6rem_1fr] gap-2">
-              {f('year', 'Tahun', '2024')}
-              {f('title', 'Judul')}
-            </div>
-            {f('containerTitle', form.type === 'thesis' ? 'Jenis karya (Skripsi/Tesis)' : form.type === 'webpage' ? 'Nama situs' : 'Nama jurnal / buku / prosiding')}
-            <div className="grid grid-cols-3 gap-2">
-              {f('volume', 'Volume')}
-              {f('issue', 'Nomor')}
-              {f('page', 'Halaman', '45-53')}
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              {f('publisher', form.type === 'thesis' ? 'Institusi' : 'Penerbit')}
-              {f('publisherPlace', 'Kota terbit')}
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              {f('doi', 'DOI')}
-              {f('accessedDate', 'Tanggal akses', '4 April 2026')}
-            </div>
-            {f('url', 'URL')}
-            <div className="flex justify-end gap-2">
-              <Button variant="ghost" onClick={() => setForm(null)}>
-                Batal
-              </Button>
-              <Button variant="primary" disabled={!form.title.trim()} onClick={saveForm}>
-                Simpan
-              </Button>
-            </div>
-          </div>
+          (() => {
+            const activeSourceType = inferSourceType(form);
+            const previewRef = buildCleanRef(
+              { ...form, title: form.title.trim() || (activeSourceType === 'scripture' ? "Al-Qur'an al-Karim" : 'Judul Referensi') },
+              authorText,
+            );
+            const setSourcePreset = (nextSource: ReferenceSourceType) => {
+              const preset = SOURCE_TYPES.find((s) => s.value === nextSource)!;
+              setForm((prev) => (prev ? { ...prev, sourceType: nextSource, type: preset.cslType } : prev));
+            };
+
+            return (
+              <div className="p-3.5 rounded-2xl bg-white border-2 border-coffee/40 space-y-3">
+                <h3 className="text-sm font-bold">{project.references.some((r) => r.id === form.id) ? 'Edit Referensi' : 'Tambah Referensi Manual'}</h3>
+
+                {/* Jenis Sumber preset selector */}
+                <Field label="Jenis Sumber">
+                  <select
+                    className={inputCls}
+                    value={activeSourceType}
+                    onChange={(e) => setSourcePreset(e.target.value as ReferenceSourceType)}
+                  >
+                    {SOURCE_TYPES.map((s) => (
+                      <option key={s.value} value={s.value}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+
+                {/* Crossref DOI Auto-Fill */}
+                <div className="p-2.5 rounded-xl bg-ivory border border-warm space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-ink">Isi Otomatis via DOI (Crossref)</span>
+                    <span className="text-[10px] text-ink-muted">Penulis, tahun, judul &amp; jurnal</span>
+                  </div>
+                  <div className="flex flex-wrap sm:flex-nowrap gap-2">
+                    <input
+                      className={`${inputCls} !py-1.5 text-xs flex-1 min-w-[160px]`}
+                      placeholder="mis. 10.1016/j.compedu.2024..."
+                      value={formDoi}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setFormDoi(v);
+                        setForm((prev) => (prev ? { ...prev, doi: v } : prev));
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void lookupFormDoi();
+                        }
+                      }}
+                    />
+                    <Button size="sm" variant="dark" onClick={lookupFormDoi} disabled={formDoiBusy}>
+                      {formDoiBusy ? 'Mengambil…' : 'Ambil Data DOI'}
+                    </Button>
+                  </div>
+                  {formDoiMsg && <p className={`text-[11px] ${toneCls[formDoiMsg.tone]}`}>{formDoiMsg.text}</p>}
+                </div>
+
+                {/* Dynamic fields per source type */}
+                {activeSourceType === 'scripture' ? (
+                  <>
+                    <div className="grid grid-cols-[1fr_6rem] gap-2">
+                      {f('title', "Kitab / Sumber Utama", "Al-Qur'an al-Karim / Shahih al-Bukhari")}
+                      {f('year', 'Tahun (opsional)', '2019')}
+                    </div>
+                    {f('containerTitle', 'Surah & Ayat / Kitab & Nomor Hadis', "QS. Al-'Alaq [96]: 1–5 / Kitab al-Ilm no. 71")}
+                    <Field
+                      label="Perawi / Penerjemah / Lembaga (opsional, satu per baris)"
+                      hint="Kosongkan jika mengutip langsung mushaf atau hadis tanpa penyebutan penerjemah."
+                    >
+                      <textarea
+                        rows={2}
+                        className={inputCls}
+                        value={authorText}
+                        onChange={(e) => setAuthorText(e.target.value)}
+                        placeholder={'{Kementerian Agama RI}\natau Imam al-Bukhari'}
+                      />
+                    </Field>
+                    <div className="grid grid-cols-2 gap-2">
+                      {f('publisher', 'Penerbit / Mushaf (opsional)', "Lajnah Pentashihan Mushaf Al-Qur'an")}
+                      {f('publisherPlace', 'Kota terbit (opsional)', 'Jakarta')}
+                    </div>
+                    {f('url', 'URL (opsional)')}
+                  </>
+                ) : activeSourceType === 'regulation' ? (
+                  <>
+                    <Field
+                      label="Lembaga / Instansi Penerbit (satu per baris)"
+                      hint="Contoh: Republik Indonesia atau Kementerian Pendidikan, Kebudayaan, Riset, dan Teknologi"
+                    >
+                      <textarea
+                        rows={2}
+                        className={inputCls}
+                        value={authorText}
+                        onChange={(e) => setAuthorText(e.target.value)}
+                        placeholder={'Republik Indonesia\nKementerian Agama RI'}
+                      />
+                    </Field>
+                    <div className="grid grid-cols-[6.5rem_1fr] gap-2">
+                      {f('year', 'Tahun', '2024')}
+                      {f('title', 'Judul Peraturan / Dokumen', 'Undang-Undang Nomor 20 Tahun 2003 tentang Sistem Pendidikan Nasional')}
+                    </div>
+                    {f('containerTitle', 'Nomor / Lembaran Resmi (opsional)', 'Lembaran Negara RI Tahun 2003 Nomor 78')}
+                    <div className="grid grid-cols-2 gap-2">
+                      {f('publisher', 'Instansi / Penerbit (opsional)', 'Sekretariat Negara')}
+                      {f('publisherPlace', 'Kota penetapan', 'Jakarta')}
+                    </div>
+                    {f('url', 'URL Sumber Resmi (opsional)', 'https://peraturan.bpk.go.id/...')}
+                  </>
+                ) : activeSourceType === 'web' ? (
+                  <>
+                    <Field
+                      label="Penulis / Organisasi (satu per baris)"
+                      hint="Format “Nama Belakang, Nama Depan” atau “{Nama Organisasi}”"
+                    >
+                      <textarea
+                        rows={2}
+                        className={inputCls}
+                        value={authorText}
+                        onChange={(e) => setAuthorText(e.target.value)}
+                        placeholder={'{Kementerian Agama RI}\nRahmawati, Dewi'}
+                      />
+                    </Field>
+                    <div className="grid grid-cols-[6rem_1fr] gap-2">
+                      {f('year', 'Tahun', '2025')}
+                      {f('title', 'Judul Halaman / Artikel')}
+                    </div>
+                    {f('containerTitle', 'Nama Situs Web', 'Portal Resmi Kemenag RI')}
+                    <div className="grid grid-cols-2 gap-2">
+                      {f('accessedDate', 'Tanggal Akses', '7 Desember 2026')}
+                      {f('url', 'URL', 'https://...')}
+                    </div>
+                  </>
+                ) : activeSourceType === 'journal' ? (
+                  <>
+                    <Field
+                      label="Penulis (satu per baris)"
+                      hint="Format “Nama Belakang, Nama Depan”. Untuk lembaga tulis dalam kurung kurawal: {Kementerian Agama RI}"
+                    >
+                      <textarea
+                        rows={3}
+                        className={inputCls}
+                        value={authorText}
+                        onChange={(e) => setAuthorText(e.target.value)}
+                        placeholder={'Rahmawati, Dewi\nSantoso, Budi'}
+                      />
+                    </Field>
+                    <div className="grid grid-cols-[6rem_1fr] gap-2">
+                      {f('year', 'Tahun', '2024')}
+                      {f('title', 'Judul Artikel')}
+                    </div>
+                    {f('containerTitle', 'Nama Jurnal Ilmiah', 'Jurnal Pendidikan Islam')}
+                    <div className="grid grid-cols-3 gap-2">
+                      {f('volume', 'Volume', '12')}
+                      {f('issue', 'Nomor / Isu', '2')}
+                      {f('page', 'Halaman', '45-58')}
+                    </div>
+                    {f('url', 'URL (opsional)')}
+                  </>
+                ) : (
+                  <>
+                    <Field
+                      label="Penulis / Editor (satu per baris)"
+                      hint="Format “Nama Belakang, Nama Depan”. Untuk lembaga tulis dalam kurung kurawal: {Kementerian Agama RI}"
+                    >
+                      <textarea
+                        rows={3}
+                        className={inputCls}
+                        value={authorText}
+                        onChange={(e) => setAuthorText(e.target.value)}
+                        placeholder={'Sugiyono\nMoleong, Lexy J.'}
+                      />
+                    </Field>
+                    <div className="grid grid-cols-[6rem_1fr] gap-2">
+                      {f('year', 'Tahun Terbit', '2024')}
+                      {f('title', 'Judul Buku')}
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      {f('volume', 'Edisi / Vol. (opsional)', '2')}
+                      {f('publisher', 'Penerbit', 'Alfabeta')}
+                      {f('publisherPlace', 'Kota Terbit', 'Bandung')}
+                    </div>
+                    {f('url', 'URL (opsional)')}
+                  </>
+                )}
+
+                {/* Live Daftar Pustaka preview */}
+                <div className="rounded-xl bg-ivory border border-warm px-3 py-2 space-y-1">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-ink-muted">Pratinjau Daftar Pustaka</div>
+                  <div className="kti-doc text-xs">
+                    <p className="dp-entry !mb-0 !text-xs" dangerouslySetInnerHTML={{ __html: formatDaftarPustakaHTML(previewRef) }} />
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2">
+                  <Button
+                    variant="ghost"
+                    onClick={() => {
+                      setForm(null);
+                      setFormDoiMsg(null);
+                    }}
+                  >
+                    Batal
+                  </Button>
+                  <Button variant="primary" disabled={!form.title.trim()} onClick={saveForm}>
+                    Simpan
+                  </Button>
+                </div>
+              </div>
+            );
+          })()
         ) : (
           <Button variant="secondary" className="w-full" onClick={() => openForm()}>
-            + Tambah Referensi Manual (buku, web, skripsi…)
+            + Tambah Referensi Manual (buku, jurnal, Al-Qur&apos;an/hadis, web…)
           </Button>
         )}
 
@@ -325,7 +577,11 @@ export default function LibraryDrawer({ open, onClose }: { open: boolean; onClos
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 flex-wrap">
                       <span className="text-xs font-bold text-coffee">
-                        {formatInTextAuthor(r)} ({r.year})
+                        {formatInTextAuthor(r)}
+                        {r.year ? ` (${r.year})` : ''}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-ivory border border-warm text-ink-muted">
+                        {SOURCE_TYPE_LABELS[inferSourceType(r)]}
                       </span>
                       <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${isCited ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'}`}>
                         {isCited ? `Dikutip ${citeCounts.get(r.id) || 0}×` : 'Belum dipakai'}
